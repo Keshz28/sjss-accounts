@@ -8,7 +8,7 @@ import { saveDraft, command, uploadReceipt } from '@/lib/server/actions';
 import type { Transaction, Kind, Staff, Project } from '@/lib/domain/types';
 import type { TransactionFormData } from './form-data';
 import type { TransactionInput } from '@/lib/domain/validation';
-import { decimal, money } from '@/lib/domain/money';
+import { decimal, money, minor } from '@/lib/domain/money';
 import { prepareTransaction, accountFitsKind } from '@/lib/domain/accounting';
 const kinds: { value: Kind; label: string }[] = [
   { value: 'expense', label: 'Purchase / expense' },
@@ -78,14 +78,27 @@ export function TransactionForm({
       '',
   );
   const [splits, setSplits] = useState<
-    { account_id: string; amount: string; side: 'debit' | 'credit' }[]
+    { account_id: string; amount: string; side: 'debit' | 'credit'; item: string }[]
   >(
     initial
       ? s.splits
           .filter((x) => x.transaction_id === initial.id)
-          .map((x) => ({ account_id: x.account_id, amount: dec(x.amount), side: x.side }))
-      : [{ account_id: '', amount: '', side: 'debit' }],
+          .map((x) => ({
+            account_id: x.account_id,
+            amount: dec(x.amount),
+            side: x.side,
+            item: x.item ?? '',
+          }))
+      : [{ account_id: '', amount: '', side: 'debit', item: '' }],
   );
+  // Running total of the item lines, shown so it can be checked against the receipt.
+  const linesTotal = (() => {
+    try {
+      return splits.reduce((t, x) => t + minor(x.amount || '0', s.org.precision), 0n);
+    } catch {
+      return null;
+    }
+  })();
   // Only accounts the posting rules accept for this type are offered, so a wrong pick is
   // impossible rather than an error at save time.
   const splitAccounts = s.accounts.filter(
@@ -105,6 +118,7 @@ export function TransactionForm({
         account_id: choose ? '' : (a?.id ?? ''),
         amount: '',
         side: 'debit',
+        item: '',
       },
     ]);
     if (next === 'bill') setPayment(s.accounts.find((a) => a.code === '2000')?.id ?? '');
@@ -532,6 +546,7 @@ export function TransactionForm({
                               account_id: bill.payment_account_id!,
                               amount: dec(bill.amount),
                               side: 'debit',
+                              item: '',
                             },
                           ]);
                         }
@@ -558,7 +573,21 @@ export function TransactionForm({
                 )}
                 {splits.map((split, i) => (
                   <div className="split-row" key={i}>
-                    <label>
+                    <label className="split-item">
+                      {splits.length > 1 ? `Item ${i + 1} (optional)` : 'Item (optional)'}
+                      <input
+                        aria-label={`Item ${i + 1}`}
+                        maxLength={160}
+                        value={split.item}
+                        placeholder="e.g. Cement 50kg × 4"
+                        onChange={(e) =>
+                          setSplits(
+                            splits.map((s, j) => (j === i ? { ...s, item: e.target.value } : s)),
+                          )
+                        }
+                      />
+                    </label>
+                    <label className="split-account">
                       {kind === 'transfer'
                         ? 'Destination cash/bank account'
                         : kind === 'adjustment'
@@ -593,7 +622,7 @@ export function TransactionForm({
                           ))}
                       </select>
                     </label>
-                    <label>
+                    <label className="split-amount">
                       Amount
                       <input
                         aria-label={`Amount ${i + 1}`}
@@ -609,7 +638,7 @@ export function TransactionForm({
                       />
                     </label>
                     {kind === 'adjustment' && (
-                      <label>
+                      <label className="split-side">
                         Side
                         <select
                           value={split.side}
@@ -630,7 +659,7 @@ export function TransactionForm({
                       <button
                         type="button"
                         className="icon-button"
-                        aria-label={`Remove split ${i + 1}`}
+                        aria-label={`Remove item ${i + 1}`}
                         onClick={() => setSplits(splits.filter((_, j) => j !== i))}
                       >
                         <Trash2 size={18} />
@@ -638,22 +667,43 @@ export function TransactionForm({
                     )}
                   </div>
                 ))}
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() =>
-                    setSplits([...splits, { account_id: '', amount: '', side: 'debit' }])
-                  }
-                >
-                  <Plus size={16} /> Add a split
-                </button>
+                {kind !== 'bill_payment' && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() =>
+                      setSplits([
+                        ...splits,
+                        {
+                          // Items on one receipt usually share a category, so start with the last one.
+                          account_id: splits[splits.length - 1]?.account_id ?? '',
+                          amount: '',
+                          side: 'debit',
+                          item: '',
+                        },
+                      ])
+                    }
+                  >
+                    <Plus size={16} /> Add another item
+                  </button>
+                )}
+                {splits.length > 1 && kind !== 'adjustment' && (
+                  <p className="split-total">
+                    <span>Receipt total ({splits.length} items)</span>
+                    <span>
+                      {linesTotal === null
+                        ? 'Check the amounts'
+                        : money(linesTotal, s.org.currency, s.org.precision)}
+                    </span>
+                  </p>
+                )}
                 <p className="field-hint">
                   {kind === 'contribution'
                     ? 'Money the owner puts into the business goes to an owner capital account.'
                     : kind === 'drawing'
                       ? 'Money the owner takes out for personal use goes to an owner drawings account.'
                       : ['expense', 'bill', 'refund'].includes(kind)
-                        ? 'Choose an expense account for everyday running costs. Equipment used over time may belong in a capital asset account. Ask your accountant if unsure.'
+                        ? 'Materials and supplies (including extra stuff bought for a project) go to Supplies and purchases. Tools or equipment you will keep using for a long time go to Equipment and capital assets. Pick the project at the top so it counts towards that project.'
                         : 'Only accounts that fit this transaction type are listed.'}
                 </p>
               </>

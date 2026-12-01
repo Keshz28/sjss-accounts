@@ -645,3 +645,62 @@ describe('project accounting database rules', () => {
     await user(alice);
   });
 });
+
+describe('item names on a multi-item receipt', () => {
+  it('stores item names in order, keeps them on re-save, and posts one balanced journal', async () => {
+    const id = crypto.randomUUID();
+    const input = draft({
+      id,
+      reference: `ITEMS-${id.slice(0, 6)}`,
+      splits: [
+        { account_id: accounts['5000'], amount: '4000', side: 'debit', item: ' Cement 50kg × 4 ' },
+        { account_id: accounts['5000'], amount: '1500', side: 'debit', item: 'Sand' },
+        { account_id: accounts['1200'], amount: '25000', side: 'debit', item: 'Drill' },
+        { account_id: accounts['5000'], amount: '500', side: 'debit' },
+      ],
+    });
+    const saved = await staffRpc('save_transaction_draft', input);
+    expect(saved.amount).toBe(31000);
+    const rows = async () =>
+      (
+        await db.query<{ item: string; amount: string; position: number }>(
+          'select item, amount::text, position from public.transaction_splits where transaction_id=$1 order by position',
+          [id],
+        )
+      ).rows;
+    expect(await rows()).toEqual([
+      { item: 'Cement 50kg × 4', amount: '4000', position: 0 },
+      { item: 'Sand', amount: '1500', position: 1 },
+      { item: 'Drill', amount: '25000', position: 2 },
+      { item: '', amount: '500', position: 3 },
+    ]);
+    // Editing the draft replaces the lines rather than duplicating them.
+    await staffRpc('save_transaction_draft', {
+      ...input,
+      version: 1,
+      splits: input.splits.slice(1),
+    });
+    expect((await rows()).map((r) => r.item)).toEqual(['Sand', 'Drill', '']);
+    await cmd('post', { id, version: 2 });
+    const totals = await db.query<{ d: string; c: string }>(
+      `select sum(l.debit)::text d, sum(l.credit)::text c from public.journal_lines l
+       join public.journal_entries e on e.id = l.entry_id where e.transaction_id = $1`,
+      [id],
+    );
+    expect(totals.rows[0]).toEqual({ d: '27000', c: '27000' });
+    // Lines of a posted entry cannot be rewritten through the draft path.
+    await expect(staffRpc('save_transaction_draft', { ...input, version: 3 })).rejects.toThrow();
+  });
+  it('rejects over-long item names', async () => {
+    await expect(
+      staffRpc(
+        'save_transaction_draft',
+        draft({
+          splits: [
+            { account_id: accounts['5000'], amount: '100', side: 'debit', item: 'x'.repeat(161) },
+          ],
+        }),
+      ),
+    ).rejects.toThrow('160');
+  });
+});

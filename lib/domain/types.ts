@@ -98,6 +98,8 @@ export interface Split {
   account_id: string;
   amount: string;
   side: 'debit' | 'credit';
+  item?: string;
+  position?: number;
 }
 export interface Payroll {
   id: string;

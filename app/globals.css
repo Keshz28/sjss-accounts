@@ -898,13 +898,27 @@ td {
   align-items: end;
   gap: 12px;
 }
-.split-row > label:first-child {
+.split-row > .split-item,
+.split-row > .split-account {
   flex: 2;
   min-width: 0;
 }
-.split-row > label:nth-child(2) {
+.split-row > .split-amount {
   flex: 1;
   min-width: 80px;
+}
+.split-row > .split-side {
+  flex: 1;
+  min-width: 90px;
+}
+.split-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 0 0;
+  border-top: 1px solid #e4ebdf;
+  font-weight: 600;
 }
 .split-row select {
   max-width: 100%;
@@ -1490,11 +1504,16 @@ td small {
   .split-row {
     flex-wrap: wrap;
   }
-  .split-row > label:first-child {
+  .split-row > .split-item,
+  .split-row > .split-account {
     flex-basis: 100%;
   }
-  .split-row > label:nth-child(2) {
+  .split-row > .split-amount {
     flex-basis: 45%;
+  }
+  .split-row + .split-row {
+    border-top: 1px solid #e4ebdf;
+    padding-top: 12px;
   }
   .chart-empty {
     padding: 35px 22px;

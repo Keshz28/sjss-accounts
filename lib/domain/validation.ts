@@ -56,7 +56,14 @@ export const transactionSchema = z
     notes: z.string().max(2000),
     tags: z.string().max(200),
     splits: z
-      .array(z.object({ account_id: z.uuid(), amount, side: z.enum(['debit', 'credit']) }))
+      .array(
+        z.object({
+          account_id: z.uuid(),
+          amount,
+          side: z.enum(['debit', 'credit']),
+          item: z.string().trim().max(160, 'Keep each item name to 160 characters.').optional(),
+        }),
+      )
       .min(1)
       .max(50),
     payroll: z

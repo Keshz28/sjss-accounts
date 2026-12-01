@@ -28,6 +28,9 @@ export default async function Detail({
   const fmt = (n: string) => money(n, s.org.currency, s.org.precision);
   const entries = s.entries.filter((e) => e.transaction_id === id);
   const p = s.payroll.find((p) => p.transaction_id === id);
+  const items = s.splits
+    .filter((x) => x.transaction_id === id)
+    .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
   return (
     <>
       <div className="page-heading">
@@ -83,6 +86,31 @@ export default async function Detail({
               </Link>
             )}
           </section>
+          {items.length > 1 || items.some((x) => x.item) ? (
+            <section className="card">
+              <h2>Items</h2>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Item</th>
+                      <th>Category</th>
+                      <th>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((x) => (
+                      <tr key={x.id}>
+                        <td>{x.item || '—'}</td>
+                        <td>{s.accounts.find((a) => a.id === x.account_id)?.name}</td>
+                        <td>{fmt(x.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
           {p && (
             <section className="card">
               <h2>Staff payment breakdown</h2>

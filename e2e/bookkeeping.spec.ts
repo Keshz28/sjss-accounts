@@ -197,7 +197,7 @@ test('edit a draft, post an adjustment, reconcile and reverse with history', asy
     .getByRole('combobox', { name: 'Account 1', exact: true })
     .selectOption({ label: '1000 · Cash on hand (asset)' });
   await page.getByLabel('Amount 1', { exact: true }).fill('100.00');
-  await page.getByRole('button', { name: 'Add a split' }).click();
+  await page.getByRole('button', { name: 'Add another item' }).click();
   await page
     .getByRole('combobox', { name: 'Account 2', exact: true })
     .selectOption({ label: '3000 · Owner capital (equity)' });
@@ -427,4 +427,38 @@ test('protected pages and receipts require a session', async ({ page }) => {
   await expect(page).toHaveURL(/\/login/);
   const receipt = await page.request.get('/api/receipts/00000000-0000-4000-8000-000000000000');
   expect(receipt.status()).toBe(401);
+});
+
+test('record a receipt with several items and no payee or description', async ({ page }) => {
+  test.skip(real, 'Uses disposable accounting data.');
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/transactions/new');
+  const item = `Cement ${Date.now()}`;
+  await page.getByLabel('Item 1', { exact: true }).fill(item);
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('10.00');
+  await page.getByRole('button', { name: 'Add another item' }).click();
+  // The new line starts with the previous line's category.
+  await expect(page.getByRole('combobox', { name: 'Account 2', exact: true })).toHaveValue(
+    await page.getByRole('combobox', { name: 'Account 1', exact: true }).inputValue(),
+  );
+  await page.getByLabel('Item 2', { exact: true }).fill('Sand');
+  await page.getByLabel('Amount 2', { exact: true }).fill('5.50');
+  await expect(page.getByText('Receipt total (2 items)')).toBeVisible();
+  await expect(page.getByText('MYR 15.50')).toBeVisible();
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Items' })).toBeVisible();
+  await expect(page.getByRole('cell', { name: item })).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Sand', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'MYR 15.50' })).toBeVisible();
+  // A blank description falls back to the transaction type.
+  await expect(page.getByRole('heading', { name: 'Purchase / expense', level: 1 })).toBeVisible();
 });

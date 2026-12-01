@@ -10,7 +10,9 @@ export function transactionFormData(s: Snapshot, id?: string) {
     staff: s.staff,
     projects: s.projects,
     transactions: s.transactions.filter((t) => ['bill', 'bill_payment'].includes(t.kind)),
-    splits: s.splits.filter((x) => x.transaction_id === id),
+    splits: s.splits
+      .filter((x) => x.transaction_id === id)
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0)),
     payroll: s.payroll.filter((x) => x.transaction_id === id),
   };
 }
