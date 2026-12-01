@@ -53,16 +53,17 @@ export type Sql = <T extends QueryResultRow = QueryResultRow>(
   params?: unknown[],
 ) => Promise<T[]>;
 
-async function transaction<T>(
-  setup: (client: PoolClient) => Promise<void>,
-  work: (sql: Sql) => Promise<T>,
-): Promise<T> {
-  const client = await pool().connect();
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `setup` is extra SQL sent in the same round trip as BEGIN. Every round trip to the
+ * database costs network latency, so the opening statements are sent together.
+ */
+async function transaction<T>(setup: string, work: (sql: Sql) => Promise<T>): Promise<T> {
+  const client: PoolClient = await pool().connect();
   let broken = false;
   try {
-    await client.query('begin');
-    await client.query("set local statement_timeout = '20s'");
-    await setup(client);
+    await client.query(`begin; set local statement_timeout = '20s';${setup}`);
     const result = await work(async (text, params) => (await client.query(text, params)).rows);
     // Deferred constraints (balanced journals) are checked here; a failure rolls back.
     await client.query('commit');
@@ -84,10 +85,12 @@ async function transaction<T>(
  * and auth.uid() in the database all see this user, exactly as with the previous provider.
  */
 export function asUser<T>(userId: string, work: (sql: Sql) => Promise<T>): Promise<T> {
-  return transaction(async (client) => {
-    await client.query('set local role authenticated');
-    await client.query("select set_config('request.jwt.claim.sub', $1, true)", [userId]);
-  }, work);
+  // Inlined into SQL only after a strict UUID check, so it cannot inject anything.
+  if (!UUID.test(userId)) throw new Error('Invalid user.');
+  return transaction(
+    ` set local role authenticated; select set_config('request.jwt.claim.sub', '${userId}', true);`,
+    work,
+  );
 }
 
 /**
@@ -95,5 +98,5 @@ export function asUser<T>(userId: string, work: (sql: Sql) => Promise<T>): Promi
  * this, for the auth.* tables; business data must always go through asUser.
  */
 export function asSystem<T>(work: (sql: Sql) => Promise<T>): Promise<T> {
-  return transaction(async () => undefined, work);
+  return transaction('', work);
 }

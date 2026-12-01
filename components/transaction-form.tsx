@@ -246,8 +246,9 @@ export function TransactionForm({
         if (!result.ok) throw new Error(`Draft saved. ${result.message}`);
       }
 
+      // The server actions above already invalidated cached pages, so this navigation loads
+      // fresh data; a separate refresh would render the page a second time.
       router.push(`/transactions/${id}`);
-      router.refresh();
     } catch (e) {
       setMessage(e instanceof Error ? e.message : 'Unable to save. Please retry.');
     } finally {
