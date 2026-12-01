@@ -4,7 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Plus, Trash2, Paperclip, Check, Save } from 'lucide-react';
-import { saveDraft, command, uploadReceipt } from '@/lib/server/actions';
+import { saveDraft, command, uploadReceipt, replaceTransaction } from '@/lib/server/actions';
 import type { Transaction, Kind, Staff, Project } from '@/lib/domain/types';
 import type { TransactionFormData } from './form-data';
 import type { TransactionInput } from '@/lib/domain/validation';
@@ -28,7 +28,10 @@ export function TransactionForm({
   initial,
   paymentPreference,
   projectPreference,
+  replaces,
 }: {
+  /** ID of the posted entry being edited; the form then saves a corrected replacement. */
+  replaces?: string;
   s: TransactionFormData;
   initial?: Transaction;
   paymentPreference?: string;
@@ -46,8 +49,9 @@ export function TransactionForm({
   const date = s.defaultDate;
   const dec = (v: string) => decimal(v, s.org.precision);
   const [kind, setKind] = useState<Kind>(initial?.kind ?? 'expense');
-  const [id] = useState(() => initial?.id ?? crypto.randomUUID());
-  const [version, setVersion] = useState(initial?.version ?? 0);
+  // Editing a posted entry creates a corrected copy with its own ID (see replaceTransaction).
+  const [id] = useState(() => (replaces ? undefined : initial?.id) ?? crypto.randomUUID());
+  const [version, setVersion] = useState(replaces ? 0 : (initial?.version ?? 0));
   const [projectSelection, setProjectSelection] = useState(
     initial?.project_id ?? projectPreference ?? '',
   );
@@ -113,14 +117,15 @@ export function TransactionForm({
     const a = fits.find((a) => a.code === preferred) ?? fits[0];
     // Expense-like types have many sensible categories, so let the user choose unless only one fits.
     const choose = ['expense', 'bill', 'refund', 'adjustment'].includes(next) && fits.length > 1;
-    setSplits([
-      {
-        account_id: choose ? '' : (a?.id ?? ''),
-        amount: '',
+    const fallback = choose ? '' : (a?.id ?? '');
+    // Keep the amounts and item names already typed; only swap accounts that don't fit.
+    setSplits(
+      splits.map((x) => ({
+        ...x,
+        account_id: fits.some((f) => f.id === x.account_id) ? x.account_id : fallback,
         side: 'debit',
-        item: '',
-      },
-    ]);
+      })),
+    );
     if (next === 'bill') setPayment(s.accounts.find((a) => a.code === '2000')?.id ?? '');
     else if (!cash.some((a) => a.id === payment)) setPayment(cash[0]?.id ?? '');
   }
@@ -190,10 +195,40 @@ export function TransactionForm({
       setMessage(e instanceof Error ? e.message : 'Check your entries.');
       return;
     }
+    if (replaces) {
+      if (
+        !window.confirm(
+          `Save changes (${money(prepared.amount, s.org.currency, s.org.precision)} on ${raw.date})? The original entry is cancelled on its own date and this corrected version takes its place. Both stay in the audit history.`,
+        )
+      )
+        return;
+      setBusy(true);
+      try {
+        const result = await replaceTransaction(raw, replaces);
+        if (!result.ok) throw new Error(result.message);
+        const file = fd.get('receipt');
+        if (file instanceof File && file.size) {
+          const upload = new FormData();
+          upload.set('transaction_id', id);
+          upload.set('file', file);
+          const attached = await uploadReceipt(upload);
+          // The correction is already saved; don't leave the user on a form that can't resubmit.
+          if (!attached.ok)
+            window.alert(
+              `Changes saved, but the new receipt was not attached: ${attached.message}`,
+            );
+        }
+        router.push(`/transactions/${id}`);
+      } catch (e) {
+        setMessage(e instanceof Error ? e.message : 'Unable to save. Please retry.');
+        setBusy(false);
+      }
+      return;
+    }
     if (
       post &&
       !window.confirm(
-        `Post ${money(prepared.amount, s.org.currency, s.org.precision)} on ${raw.date}? This creates a permanent balanced journal. Corrections require a reversal.`,
+        `Post ${money(prepared.amount, s.org.currency, s.org.precision)} on ${raw.date}? This creates a permanent balanced journal. You can edit it later if needed.`,
       )
     )
       return;
@@ -276,7 +311,7 @@ export function TransactionForm({
                 <h2>The essentials</h2>
                 <p>A few details now. Clear records later.</p>
               </div>
-              <span className="badge draft">Draft</span>
+              <span className="badge draft">{replaces ? 'Editing posted entry' : 'Draft'}</span>
             </div>
             <div className="form-grid">
               <label>
@@ -776,7 +811,11 @@ export function TransactionForm({
               </label>
               <label className="upload-zone span-two">
                 <Paperclip size={23} />
-                <strong>Attach a receipt or invoice</strong>
+                <strong>
+                  {replaces
+                    ? 'Attach another receipt (existing receipts are kept)'
+                    : 'Attach a receipt or invoice'}
+                </strong>
                 <span>PDF, JPG, or PNG · Up to 3 MB · Private storage</span>
                 <input type="file" name="receipt" accept="application/pdf,image/png,image/jpeg" />
               </label>
@@ -856,11 +895,17 @@ export function TransactionForm({
             <Link href="/transactions" className="text-link">
               Cancel
             </Link>
-            <button disabled={busy} className="secondary" value="draft">
-              <Save size={17} />
-              {busy ? 'Saving…' : 'Save draft'}
-            </button>
-            {!staffRole && (
+            {replaces ? (
+              <button disabled={busy} value="post">
+                <Check size={17} /> {busy ? 'Saving…' : 'Save changes'}
+              </button>
+            ) : (
+              <button disabled={busy} className="secondary" value="draft">
+                <Save size={17} />
+                {busy ? 'Saving…' : 'Save draft'}
+              </button>
+            )}
+            {!staffRole && !replaces && (
               <button disabled={busy} value="post">
                 <Check size={17} /> Save & post
               </button>

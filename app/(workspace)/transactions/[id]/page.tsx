@@ -2,7 +2,8 @@ import { transactionFormData } from '@/components/form-data';
 import { projectName } from '@/lib/domain/projects';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { snapshot } from '@/lib/server/data';
+import { snapshot, context } from '@/lib/server/data';
+import { asUser } from '@/lib/server/db';
 import { TransactionForm } from '@/components/transaction-form';
 import { TransactionActions } from '@/components/transaction-actions';
 import { money } from '@/lib/domain/money';
@@ -18,14 +19,49 @@ export default async function Detail({
   const id = (await params).id;
   const t = s.transactions.find((t) => t.id === id);
   if (!t) notFound();
-  if (t.status === 'draft' && (await searchParams).edit)
+  const editing = Boolean((await searchParams).edit);
+  if (t.status === 'draft' && editing)
     return (
       <>
         <h1>Edit draft</h1>
         <TransactionForm s={transactionFormData(s, id)} initial={t} />
       </>
     );
+  if (t.status === 'posted' && editing && s.membership.role !== 'staff')
+    return (
+      <>
+        <div className="page-heading">
+          <div>
+            <Link href={`/transactions/${id}`} className="text-link">
+              ← Back to entry
+            </Link>
+            <h1>Edit entry</h1>
+            <p>
+              Change anything, including the type. When you save, the original is cancelled on its
+              own date and replaced by this version, so reports update as if it had been right from
+              the start. Receipts are carried over.
+            </p>
+          </div>
+        </div>
+        <TransactionForm s={transactionFormData(s, id)} initial={t} replaces={id} />
+      </>
+    );
   const fmt = (n: string) => money(n, s.org.currency, s.org.precision);
+  // An edited entry's reversal reason names its corrected replacement. Audit history is
+  // visible to owners/admins only; for others the link is simply not shown.
+  let replacement: string | undefined;
+  if (t.status === 'reversed') {
+    const { user } = await context();
+    const [row] = await asUser(user.id, (sql) =>
+      sql<{ reason: string }>(
+        `select after_value->>'reason' as reason from public.audit_events
+          where org_id = $1 and record_id = $2 and action = 'transaction.reversed'
+          order by created_at desc limit 1`,
+        [s.org.id, id],
+      ),
+    ).catch(() => []);
+    replacement = row?.reason?.match(/replaced by corrected entry ([0-9a-f-]{36})/)?.[1];
+  }
   const entries = s.entries.filter((e) => e.transaction_id === id);
   const p = s.payroll.find((p) => p.transaction_id === id);
   const items = s.splits
@@ -84,6 +120,19 @@ export default async function Detail({
               <Link href={`?edit=1`} className="button secondary">
                 Edit draft
               </Link>
+            )}
+            {t.status === 'posted' && s.membership.role !== 'staff' && (
+              <Link href={`?edit=1`} className="button secondary">
+                Edit entry
+              </Link>
+            )}
+            {t.status === 'reversed' && replacement && (
+              <p className="notice">
+                This entry was edited.{' '}
+                <Link className="text-link" href={`/transactions/${replacement}`}>
+                  View the corrected entry
+                </Link>
+              </p>
             )}
           </section>
           {items.length > 1 || items.some((x) => x.item) ? (
@@ -179,12 +228,35 @@ export default async function Detail({
             {s.attachments
               .filter((a) => a.transaction_id === id)
               .map((a) => (
-                <p key={a.id}>
-                  <a href={`/api/receipts/${a.id}`} className="text-link">
-                    ↓ {a.filename}
-                  </a>
-                  <small>{Math.ceil(a.size / 1024)} KB · Private</small>
-                </p>
+                <div key={a.id} className="receipt-item">
+                  {a.mime.startsWith('image/') && (
+                    <a href={`/api/receipts/${a.id}`} target="_blank" rel="noopener">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- private, auth-checked file */}
+                      <img
+                        src={`/api/receipts/${a.id}`}
+                        alt={`Receipt: ${a.filename}`}
+                        className="receipt-preview"
+                        loading="lazy"
+                      />
+                    </a>
+                  )}
+                  <p>
+                    <a
+                      href={`/api/receipts/${a.id}`}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-link"
+                    >
+                      {a.mime === 'application/pdf' ? 'Open PDF' : 'Open full size'} · {a.filename}
+                    </a>
+                    <small>
+                      {Math.ceil(a.size / 1024)} KB · Private ·{' '}
+                      <a href={`/api/receipts/${a.id}?download=1`} className="text-link">
+                        Download
+                      </a>
+                    </small>
+                  </p>
+                </div>
               ))}
             {!s.attachments.some((a) => a.transaction_id === id) && (
               <p className="notice">No receipt attached yet.</p>

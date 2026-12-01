@@ -136,24 +136,43 @@ export default async function ProjectDetail({
                 <th>Type</th>
                 <th>Status</th>
                 <th>Amount</th>
+                <th>Receipt</th>
               </tr>
             </thead>
             <tbody>
-              {transactions.slice(0, 20).map((tx) => (
-                <tr key={tx.id}>
-                  <td>{tx.date}</td>
-                  <td>
-                    <Link className="table-link" href={`/transactions/${tx.id}`}>
-                      {tx.payee || tx.description}
-                    </Link>
-                  </td>
-                  <td>{tx.kind.replaceAll('_', ' ')}</td>
-                  <td>
-                    <span className={`badge ${tx.status}`}>{tx.status}</span>
-                  </td>
-                  <td>{fmt(tx.amount)}</td>
-                </tr>
-              ))}
+              {transactions.slice(0, 20).map((tx) => {
+                const files = s.attachments.filter((a) => a.transaction_id === tx.id);
+                return (
+                  <tr key={tx.id}>
+                    <td>{tx.date}</td>
+                    <td>
+                      <Link className="table-link" href={`/transactions/${tx.id}`}>
+                        {tx.payee || tx.description}
+                      </Link>
+                    </td>
+                    <td>{tx.kind.replaceAll('_', ' ')}</td>
+                    <td>
+                      <span className={`badge ${tx.status}`}>{tx.status}</span>
+                    </td>
+                    <td>{fmt(tx.amount)}</td>
+                    <td>
+                      {files.length
+                        ? files.map((a, i) => (
+                            <a
+                              key={a.id}
+                              className="text-link"
+                              href={`/api/receipts/${a.id}`}
+                              target="_blank"
+                              rel="noopener"
+                            >
+                              {i ? ' · ' : ''}View{files.length > 1 ? ` ${i + 1}` : ''}
+                            </a>
+                          ))
+                        : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

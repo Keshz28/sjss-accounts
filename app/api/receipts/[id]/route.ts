@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { currentUser } from '@/lib/server/auth';
 import { asUser } from '@/lib/server/db';
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  // Shown in the browser by default; ?download=1 saves the file instead.
+  const download = new URL(req.url).searchParams.get('download') === '1';
   const id = z.uuid().safeParse((await params).id);
   if (!id.success) return new Response('Not found', { status: 404 });
   const user = await currentUser();
@@ -20,9 +22,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   return new Response(new Uint8Array(a.content), {
     headers: {
       'Content-Type': a.mime,
-      'Content-Disposition': `attachment; filename="receipt.${a.mime === 'application/pdf' ? 'pdf' : a.mime === 'image/png' ? 'png' : 'jpg'}"; filename*=UTF-8''${encodeURIComponent(a.filename)}`,
+      'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="receipt.${a.mime === 'application/pdf' ? 'pdf' : a.mime === 'image/png' ? 'png' : 'jpg'}"; filename*=UTF-8''${encodeURIComponent(a.filename)}`,
       'Cache-Control': 'private, no-store',
       'X-Content-Type-Options': 'nosniff',
+      // Only checked PDF/JPEG/PNG bytes are served. Images get a policy that allows nothing
+      // else; PDFs only refuse framing so the browser's own PDF viewer can display them.
+      'Content-Security-Policy':
+        a.mime === 'application/pdf'
+          ? "frame-ancestors 'none'"
+          : "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
     },
   });
 }

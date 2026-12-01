@@ -462,3 +462,72 @@ test('record a receipt with several items and no payee or description', async ({
   // A blank description falls back to the transaction type.
   await expect(page.getByRole('heading', { name: 'Purchase / expense', level: 1 })).toBeVisible();
 });
+
+test('edit a posted entry into the right type, keeping its receipt and project', async ({
+  page,
+}, info) => {
+  test.skip(real, 'Uses disposable accounting data.');
+  page.on('dialog', (dialog) => dialog.accept());
+  const suffix = `${info.project.name}-${Date.now()}`;
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  // The mistake: a customer's payment recorded as an owner contribution.
+  await page.goto('/transactions/new');
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('new');
+  await page.getByLabel('New project name', { exact: true }).fill(`Edit project ${suffix}`);
+  await page.getByLabel('Transaction type').selectOption('contribution');
+  await expect(page.getByRole('combobox', { name: 'Account 1', exact: true })).toHaveValue(/.+/);
+  await page.getByLabel('Payee / customer', { exact: true }).fill(`Customer ${suffix}`);
+  await page.getByLabel('Amount 1', { exact: true }).fill('200.00');
+  // A 1×1 PNG receipt.
+  await page.locator('input[name="receipt"]').setInputFiles({
+    name: 'payment-slip.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  });
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  const originalUrl = page.url();
+  const projectHref = await page
+    .getByRole('link', { name: `Edit project ${suffix}`, exact: true })
+    .getAttribute('href');
+  // The receipt image is shown on the page and opens in the browser, not as a download.
+  const preview = page.getByRole('img', { name: 'Receipt: payment-slip.png' });
+  await expect(preview).toBeVisible();
+  expect(await preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  const view = await page.request.get((await preview.getAttribute('src')) ?? '');
+  expect(view.headers()['content-disposition']).toMatch(/^inline/);
+  expect(view.headers()['content-type']).toBe('image/png');
+
+  // The fix: edit it into income.
+  await page.getByRole('link', { name: 'Edit entry' }).click();
+  await expect(page.getByRole('heading', { name: 'Edit entry' })).toBeVisible();
+  await page.getByLabel('Transaction type').selectOption('income');
+  await expect(page.getByLabel('Amount 1', { exact: true })).toHaveValue('200.00');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '4000 · Sales and services (income)' });
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  expect(page.url()).not.toBe(originalUrl);
+  await expect(page.getByText(/^income ·|· income ·/)).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Receipt: payment-slip.png' })).toBeVisible();
+
+  // The original is cancelled and points to its replacement.
+  await page.goto(originalUrl);
+  await expect(page.getByText('Reversal', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'View the corrected entry' }).click();
+  await expect(page.getByRole('link', { name: 'Edit entry' })).toBeVisible();
+
+  // Project totals now count it as income, exactly once.
+  await page.goto(projectHref!);
+  const income = page.locator('article').filter({ hasText: 'Income' });
+  await expect(income).toContainText('MYR 200.00');
+  await expect(page.getByRole('link', { name: 'View' }).first()).toBeVisible();
+});

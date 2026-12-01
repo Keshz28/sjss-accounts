@@ -1733,3 +1733,21 @@ td small {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   }
 }
+.receipt-item {
+  display: grid;
+  gap: 6px;
+}
+.receipt-item p {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+}
+.receipt-preview {
+  display: block;
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background: #f4f7f1;
+  border: 1px solid #e4ebdf;
+  border-radius: 8px;
+}

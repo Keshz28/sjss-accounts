@@ -78,6 +78,67 @@ export async function saveOrganization(raw: unknown, create = false): Promise<Re
     return failure(e);
   }
 }
+/**
+ * Edits a posted entry the accountable way: in ONE database transaction the original is
+ * reversed on its own date, the corrected version is saved and posted, and the original's
+ * receipts are copied to it. Reports change as if the entry had been right from the start,
+ * while the audit trail keeps both. If any step fails, nothing changes.
+ */
+export async function replaceTransaction(raw: TransactionInput, replaces: string): Promise<Result> {
+  try {
+    const s = await snapshot();
+    if (s.membership.role === 'staff') throw new Error('Bookkeeper access required to edit.');
+    const original = s.transactions.find((t) => t.id === z.uuid().parse(replaces));
+    if (!original || original.status !== 'posted')
+      throw new Error('Only posted entries can be edited. Reload the page and try again.');
+    if (raw.id === original.id) throw new Error('The corrected entry needs its own ID.');
+    const p = prepareTransaction(raw, s.accounts, s.org.precision);
+    const { user } = await context();
+    const org = s.org.id;
+    const data = await asUser(user.id, async (sql) => {
+      const call = async (fn: string, params: unknown[]) =>
+        (await sql<{ result: Json }>(`select ${fn} as result`, params))[0].result;
+      // Reverse first, so the duplicate payee/reference check doesn't trip on the original.
+      await call('public.accounting_command($1, $2, $3::jsonb)', [
+        org,
+        'reverse',
+        JSON.stringify({
+          id: original.id,
+          date: original.date,
+          reason: `Edited: replaced by corrected entry ${p.id}`,
+        }),
+      ]);
+      const saved = (await call('public.save_transaction_draft($1, $2::jsonb)', [
+        org,
+        JSON.stringify(p),
+      ])) as { version: number };
+      await call('public.accounting_command($1, $2, $3::jsonb)', [
+        org,
+        'post',
+        JSON.stringify({ id: p.id, version: saved.version }),
+      ]);
+      const files = await sql<{ filename: string; mime: string; content: Buffer }>(
+        `select a.filename, a.mime, f.content
+           from public.attachments a
+           join public.attachment_files f on f.org_id = a.org_id and f.attachment_id = a.id
+          where a.org_id = $1 and a.transaction_id = $2
+          order by a.created_at`,
+        [org, original.id],
+      );
+      for (const f of files)
+        await call('public.add_attachment($1, $2::jsonb, $3::bytea)', [
+          org,
+          JSON.stringify({ transaction_id: p.id, filename: f.filename, mime: f.mime }),
+          f.content,
+        ]);
+      return { id: p.id };
+    });
+    revalidatePath('/', 'layout');
+    return { ok: true, message: 'Changes saved.', data };
+  } catch (e) {
+    return failure(e);
+  }
+}
 export async function saveDraft(raw: TransactionInput): Promise<Result> {
   try {
     const s = await snapshot();
