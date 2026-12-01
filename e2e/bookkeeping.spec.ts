@@ -1,0 +1,347 @@
+import { test, expect } from '@playwright/test';
+import { PDFDocument } from 'pdf-lib';
+import { readFile } from 'node:fs/promises';
+const real = process.env.E2E_USE_REAL_SUPABASE === '1';
+test('add a staff name during payment entry and reuse it without duplicates', async ({
+  page,
+}, info) => {
+  test.skip(real, 'Uses a disposable test business.');
+  const name = `Inline staff ${info.project.name} ${Date.now()}`;
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByLabel('Transaction type').selectOption('staff_payment');
+  const staffSelect = page.getByRole('combobox', { name: 'Staff member', exact: true });
+  if ((await staffSelect.locator('option').count()) === 2)
+    await expect(staffSelect).toHaveValue('new');
+  else await staffSelect.selectOption('new');
+  await page.getByLabel('Staff name', { exact: true }).fill(name);
+  await page
+    .getByLabel('Staff description (optional)', { exact: true })
+    .fill('Driver and delivery assistant');
+  await page.getByLabel('Business purpose / description').fill('Daily staff payment');
+  await page.getByLabel('Gross pay', { exact: true }).fill('40.00');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Staff payment breakdown' })).toBeVisible();
+  await page.goto('/people');
+  const person = page
+    .getByRole('row')
+    .filter({ has: page.getByRole('cell', { name, exact: true }) });
+  await expect(person).toHaveCount(1);
+  await expect(
+    person.getByRole('cell', { name: 'Driver and delivery assistant', exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel('Staff identifier')).toHaveCount(0);
+  await page.goto('/transactions/new');
+  await page.getByLabel('Transaction type').selectOption('staff_payment');
+  await page
+    .getByRole('combobox', { name: 'Staff member', exact: true })
+    .selectOption({ label: `${name} · Driver and delivery assistant` });
+  await page.getByLabel('Business purpose / description').fill('Second payment to existing person');
+  await page.getByLabel('Gross pay', { exact: true }).fill('10.00');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto('/people');
+  await expect(page.getByRole('cell', { name, exact: true })).toHaveCount(1);
+});
+
+test('sign in, post expense with receipt, record staff payment, report and export', async ({
+  page,
+}, info) => {
+  test.skip(
+    real && (!process.env.E2E_EMAIL || !process.env.E2E_PASSWORD),
+    'Set E2E_EMAIL and E2E_PASSWORD for a disposable real Supabase business.',
+  );
+  if (real && process.env.E2E_ORG_ID)
+    await page.context().addCookies([
+      {
+        name: 'sjss-org',
+        value: process.env.E2E_ORG_ID,
+        url: 'http://127.0.0.1:3210',
+        httpOnly: true,
+        sameSite: 'Lax',
+      },
+    ]);
+  const ref = `SMOKE-${info.project.name}-${Date.now()}`;
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login/);
+  await page.getByLabel('Email address').fill(process.env.E2E_EMAIL ?? 'owner@example.test');
+  await page
+    .getByLabel('Password', { exact: true })
+    .fill(process.env.E2E_PASSWORD ?? 'test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page
+    .getByLabel('Payee / customer', { exact: true })
+    .fill(`Smoke supplier ${info.project.name}`);
+  await page.getByLabel('Business purpose / description').fill('Receipt smoke test supplies');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('12.34');
+  await page.getByLabel('Reference number').fill(ref);
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText('Test receipt - no real financial data');
+  await page.locator('input[name="receipt"]').setInputFiles({
+    name: 'test-receipt.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from(await pdf.save()),
+  });
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(
+    page.getByRole('heading', { name: `Smoke supplier ${info.project.name}` }),
+  ).toBeVisible();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: /test-receipt.pdf/ })).toBeVisible();
+  const receipt = await page.request.get(
+    (await page.getByRole('link', { name: /test-receipt.pdf/ }).getAttribute('href')) ?? '',
+  );
+  expect(receipt.status()).toBe(200);
+  expect((await receipt.body()).subarray(0, 4).toString()).toBe('%PDF');
+  await page.screenshot({
+    path: `test-results/transaction-${info.project.name}.png`,
+    fullPage: true,
+  });
+  await page.goto('/transactions');
+  await page.getByRole('textbox', { name: 'Search transactions' }).fill(ref);
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  await expect(
+    page.getByRole('link', { name: `Smoke supplier ${info.project.name}` }),
+  ).toBeVisible();
+  await page.goto('/people');
+  await page.getByLabel('Staff name', { exact: true }).fill(`Test staff ${ref}`);
+  await page.getByRole('textbox', { name: /^Description/ }).fill(`Driver ${ref}`);
+  await page.getByRole('button', { name: 'Add staff member', exact: true }).click();
+  await expect(page.getByRole('cell', { name: `Test staff ${ref}`, exact: true })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByLabel('Transaction type').selectOption('staff_payment');
+  await page
+    .getByRole('combobox', { name: /^Staff member/ })
+    .selectOption({ label: `Test staff ${ref} · Driver ${ref}` });
+  await page.getByLabel('Business purpose / description').fill('Staff payment smoke test');
+  await page.getByLabel('Gross pay', { exact: true }).fill('50.00');
+  await page.getByLabel('Reference number').fill(`${ref}-PAY`);
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByRole('heading', { name: 'Staff payment breakdown' })).toBeVisible();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto('/reports');
+  await expect(page.getByRole('heading', { name: 'Monthly expenses', exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('cell', { name: 'Supplies and purchases', exact: true }),
+  ).toBeVisible();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download PDF', exact: true }).click();
+  const download = await downloadPromise;
+  const file = await download.path();
+  expect(file).toBeTruthy();
+  const bytes = await readFile(file!);
+  expect(bytes.subarray(0, 4).toString()).toBe('%PDF');
+  expect((await PDFDocument.load(bytes)).getPageCount()).toBeGreaterThan(0);
+  const csvPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'CSV', exact: true }).click();
+  const csv = await csvPromise;
+  expect(await readFile((await csv.path())!, 'utf8')).toContain('Monthly expenses');
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await expect(page.locator('.recharts-surface')).toHaveCount(3);
+  await page.screenshot({
+    path: `test-results/dashboard-${info.project.name}.png`,
+    fullPage: true,
+    caret: 'initial',
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
+
+test('edit a draft, post an adjustment, reconcile and reverse with history', async ({
+  page,
+}, info) => {
+  test.skip(real, 'The extended correction test is isolated from hosted books.');
+  const ref = `CORRECT-${info.project.name}-${Date.now()}`;
+  page.on('dialog', (dialog) =>
+    dialog.accept(dialog.type() === 'prompt' ? 'Wrong bank match' : undefined),
+  );
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByLabel('Payee / customer', { exact: true }).fill(ref);
+  await page.getByLabel('Business purpose / description').fill('Reconciliation test purchase');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('20.00');
+  await page.getByLabel('Reference number').fill(ref);
+  const date = await page.getByLabel('Transaction / pay date').inputValue();
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Edit draft', exact: true })).toBeVisible();
+  const sourceUrl = page.url();
+  await page.getByRole('link', { name: 'Edit draft', exact: true }).click();
+  await page.getByLabel('Amount 1', { exact: true }).fill('20.10');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByLabel('Transaction type').selectOption('adjustment');
+  await page.getByLabel('Business purpose / description').fill('Reviewed opening cash balance');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '1000 · Cash on hand (asset)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('100.00');
+  await page.getByRole('button', { name: 'Add a split' }).click();
+  await page
+    .getByRole('combobox', { name: 'Account 2', exact: true })
+    .selectOption({ label: '3000 · Owner capital (equity)' });
+  await page.getByLabel('Amount 2', { exact: true }).fill('100.00');
+  await page.getByRole('combobox', { name: 'Side', exact: true }).nth(1).selectOption('credit');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto('/reconcile');
+  await expect(page.getByLabel('Statement CSV')).toBeEnabled();
+  await page.getByLabel('Statement CSV').setInputFiles({
+    name: 'statement.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(
+      `Date,Description,Amount,Reference\n${date},Bank import ${ref},-20.10,${ref}\n`,
+    ),
+  });
+  await page.getByRole('button', { name: 'Preview and validate' }).click();
+  await page.getByRole('button', { name: 'Import validated statement' }).click();
+  await expect(
+    page.getByText('Imported 1 lines; skipped 0 likely duplicates.', { exact: true }),
+  ).toBeVisible();
+  const row = page.getByRole('row').filter({ hasText: `Bank import ${ref}` });
+  await row.getByRole('button', { name: 'Match', exact: true }).click();
+  await expect(row.getByText('Reconciled', { exact: true })).toBeVisible();
+  await row.getByRole('button', { name: 'Unmatch', exact: true }).click();
+  await expect(row.getByRole('button', { name: 'Match', exact: true })).toBeVisible();
+  await page.goto(sourceUrl);
+  await page.getByText('Reverse this posted entry', { exact: true }).click();
+  await page.getByLabel('Reason', { exact: true }).fill('Wrong purchase; replace later');
+  await page.getByRole('button', { name: 'Reverse entry', exact: true }).click();
+  await expect(page.getByText('Reversal', { exact: true })).toBeVisible();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+});
+
+test('track concurrent projects and export only the selected project', async ({ page }, info) => {
+  test.skip(real, 'Uses disposable project accounting data.');
+  const suffix = `${info.project.name}-${Date.now()}`,
+    nameA = `Project A ${suffix}`,
+    nameB = `Project B ${suffix}`;
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('new');
+  await page.getByLabel('New project name', { exact: true }).fill(nameA);
+  await page.getByLabel('Project description (optional)', { exact: true }).fill('Renovation work');
+  await page.getByLabel('Payee / customer', { exact: true }).fill(`Vendor A ${suffix}`);
+  await page.getByLabel('Business purpose / description').fill('Project A supplies');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('12.34');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  const href = await page.getByRole('link', { name: nameA, exact: true }).getAttribute('href');
+  expect(href).toMatch(/\/projects\//);
+  const idA = href!.split('/').at(-1)!;
+  await page.goto(`/transactions/new?project=${idA}`);
+  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue(idA);
+  await page.getByLabel('Transaction type').selectOption('income');
+  await page.getByLabel('Payee / customer', { exact: true }).fill(`Client A ${suffix}`);
+  await page.getByLabel('Business purpose / description').fill('Project A customer receipt');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '4000 · Sales and services (income)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('200.00');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto('/projects');
+  await page.getByLabel('Project name', { exact: true }).fill(nameB);
+  await page.getByRole('textbox', { name: /^Project description/ }).fill('Second concurrent job');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await expect(page.getByRole('heading', { name: nameB, exact: true })).toBeVisible();
+  await page.goto('/transactions/new');
+  await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption({ label: nameB });
+  await page.getByLabel('Payee / customer', { exact: true }).fill(`Vendor B ${suffix}`);
+  await page.getByLabel('Business purpose / description').fill('Project B supplies');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('99.00');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto(`/projects/${idA}`);
+  await expect(page.getByRole('heading', { name: nameA, exact: true })).toBeVisible();
+  await expect(
+    page
+      .locator('article.metric')
+      .filter({ has: page.getByText('Expenses', { exact: true }) })
+      .locator('strong'),
+  ).toHaveText('MYR 12.34');
+  await expect(
+    page
+      .locator('article.metric')
+      .filter({ has: page.getByText('Income', { exact: true }) })
+      .locator('strong'),
+  ).toHaveText('MYR 200.00');
+  await expect(page.getByRole('link', { name: `Vendor B ${suffix}`, exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Expense breakdown & PDF', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Project', exact: true })).toHaveValue(idA);
+  await expect(
+    page.locator('.report-totals > div').filter({ hasText: 'Expense total' }).locator('dd'),
+  ).toHaveText('MYR 12.34');
+  await expect(page.getByRole('cell', { name: `Vendor B ${suffix}`, exact: true })).toHaveCount(0);
+  const csvPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'CSV', exact: true }).click();
+  const exported = await csvPromise;
+  const text = await readFile((await exported.path())!, 'utf8');
+  expect(text).toContain(nameA);
+  expect(text).not.toContain(`Vendor B ${suffix}`);
+  const pdfPromise = page.waitForEvent('download');
+  await page.getByRole('link', { name: 'Download PDF', exact: true }).click();
+  const pdf = await pdfPromise;
+  expect(
+    (await PDFDocument.load(await readFile((await pdf.path())!))).getPageCount(),
+  ).toBeGreaterThan(0);
+  await page.goto(`/?project=${idA}`);
+  await expect(
+    page
+      .locator('article.metric')
+      .filter({ has: page.getByText('Expenses', { exact: true }) })
+      .locator('strong'),
+  ).toHaveText('MYR 12.34');
+  await expect(page.locator('.recharts-surface')).toHaveCount(3);
+  await page.screenshot({
+    path: `test-results/project-dashboard-${info.project.name}.png`,
+    fullPage: true,
+    caret: 'initial',
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await page.goto(`/projects/${idA}`);
+  await page.getByText('Edit project or archive/reopen it', { exact: true }).click();
+  await page
+    .getByRole('combobox', { name: 'Project status', exact: true })
+    .selectOption('archived');
+  await page.getByRole('button', { name: 'Save project', exact: true }).click();
+  await expect(page.getByText('archived', { exact: true })).toBeVisible();
+  await page.goto(`/transactions/new?project=${idA}`);
+  await expect(
+    page.getByRole('heading', { name: 'Project unavailable for new entries' }),
+  ).toBeVisible();
+});

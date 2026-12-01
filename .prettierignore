@@ -1,0 +1,12 @@
+node_modules
+.next
+.next-e2e
+test-results
+playwright-report
+package-lock.json
+next-env.d.ts
+supabase/config.toml
+supabase/migrations
+public/fonts
+AGENTS.md
+*.tsbuildinfo
