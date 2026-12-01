@@ -65,4 +65,3 @@ revoke all on function private.create_staff_member(uuid, jsonb), private.save_tr
 revoke all on function public.create_staff_member(uuid, jsonb), public.save_transaction_draft(uuid, jsonb) from public, anon, authenticated;
 grant execute on function private.create_staff_member(uuid, jsonb), private.save_transaction_draft(uuid, jsonb) to authenticated;
 grant execute on function public.create_staff_member(uuid, jsonb), public.save_transaction_draft(uuid, jsonb) to authenticated;
-notify pgrst, 'reload schema';

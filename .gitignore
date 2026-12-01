@@ -7,6 +7,5 @@ coverage/
 playwright-report/
 test-results/
 *.tsbuildinfo
-supabase/.temp/
-supabase/.branches/
 .DS_Store
+.e2e-outbox.jsonl

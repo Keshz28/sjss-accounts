@@ -21,15 +21,15 @@ export default function Setup() {
         <div className="setup-grid">
           <article className="card">
             <Database />
-            <h2>Connect Supabase</h2>
+            <h2>Connect your database</h2>
             <p>
-              Apply the migration in <code>supabase/migrations</code>, then add your project URL and
-              publishable key to <code>.env.local</code>.
+              Add your Neon connection strings to <code>.env.local</code>, then run{' '}
+              <code>npm run db:migrate</code>.
             </p>
             <pre>
-              NEXT_PUBLIC_SUPABASE_URL=
+              DATABASE_URL=
               <br />
-              NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+              DATABASE_URL_UNPOOLED=
             </pre>
           </article>
           <article className="card">

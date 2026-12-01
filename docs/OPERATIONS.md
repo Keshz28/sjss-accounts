@@ -3,51 +3,62 @@
 ## Before live use
 
 - Review the organization name, MYR precision, business timezone, and cash-basis preference with the owner. Legal and tax settings can remain explicitly unconfigured while those modules are unused.
-- Apply the migration to the intended project, run its advisors, and verify every application table has RLS. Keep the `private` schema unexposed. Do not add generic write policies to “fix” permission failures: financial writes are intentionally RPC-only.
-- Use separate projects for development/staging and production. Never run the browser test suite against production books.
-- Configure reliable email delivery and account recovery through Supabase operations. The app provides sign-in/sign-up/sign-out; a password-reset UI is not included.
+- Run `npm run db:migrate` against the intended Neon project and confirm it ends with “Security check passed”. Do not add generic write policies or grants to “fix” permission failures: financial writes are intentionally function-only.
+- Use a separate Neon project or branch for development/testing and production. Never run the browser test suite against production books.
+- Configure SMTP (`SMTP_*`, `MAIL_FROM`) and `APP_URL` before inviting users. Sign-up confirmation and “Forgot your password?” both depend on email. Test both on the live site.
+- Optionally set `ALLOWED_SIGNUP_EMAILS` so only invited addresses can create sign-ins.
 - Enter reviewed opening balances before comparing the ledger with pre-existing bank balances. A negative balance can be valid for the entered history and must not be silently repaired.
-- Set up deployment/database alerts without logging receipt contents, payroll details, auth tokens, or entire request bodies.
+- Set up deployment/database alerts without logging receipt contents, payroll details, session cookies, or entire request bodies.
 
-## Access management
+## Accounts and access management
 
-The owner can add an already registered user by their Auth user UUID and choose admin, bookkeeper, or staff permissions. Verify the UUID belongs to the intended person. Membership changes and removal are audited. Staff visibility is a separate flag for bookkeepers; admins/owners inherently have it. A staff-role user does not gain payroll access from the flag.
+Every person signs up with their own email and password. Each user’s ID is shown on their **Settings** page. The owner adds an already-registered user by that ID and chooses admin, bookkeeper, or staff permissions. Verify the ID belongs to the intended person. Membership changes and removal are audited. Staff visibility is a separate flag for bookkeepers; admins/owners inherently have it. A staff-role user does not gain payroll access from the flag.
 
-Revoking membership immediately removes database/storage access for that organization. Keep the audit identity and history. Deleting an Auth user is not a substitute for access revocation and is restricted by financial/audit foreign keys. Ownership transfer is not in the app; design an audited administrative workflow if needed.
+Revoking membership immediately removes that organization’s data from the user’s next request. Keep the audit identity and history; sign-in records cannot be deleted while financial or audit records refer to them.
+
+Support tasks:
+
+- **Confirmation email never arrived:** the user can sign in again to receive a fresh link (limited to 3 emails per hour), or an operator runs `npm run user:confirm -- person@example.com` with the production `DATABASE_URL_UNPOOLED` in `.env.local`.
+- **Forgotten password:** the user clicks “Forgot your password?” on the sign-in page. Resetting signs out all of their other sessions.
+- **Suspected stolen session:** reset the password (ends every session), or delete the user’s rows from `auth.sessions` in the Neon SQL editor.
+- **Locked out by throttling:** failed sign-ins unlock after 15 minutes. Rows in `auth.rate_limits` can be deleted to clear a limit early.
+
+Ownership transfer is not in the app; design an audited administrative workflow if needed.
+
+## Costs and limits (Neon)
+
+At the time of writing, Neon’s Free plan includes 1 GB of storage and 100 compute-hours per month per project, suspends the database after 5 minutes without activity (it wakes automatically in about a second on the next request), and keeps only a **6-hour** restore history. The pay-as-you-go Launch plan has no monthly minimum, bills storage per GB-month, and keeps up to 7 days of restore history. Check [neon.com/pricing](https://neon.com/pricing) for current figures.
+
+Receipts are the main storage cost: each is up to 3 MB and is stored in the database. Watch the storage figure in the Neon console and move to a paid plan before reaching the limit, so new entries and uploads are never refused.
 
 ## Backups and restore
 
-CSV and PDF exports are human-readable report copies. They do not contain all source metadata, all audit history, all memberships, or binary receipts and cannot restore the app by themselves.
+CSV and PDF exports are human-readable report copies. They do not contain all source metadata, audit history, memberships, sign-ins, or receipt files and cannot restore the app by themselves.
 
-1. Enable a suitable Supabase database backup/PITR arrangement for the business’s recovery requirements. Verify actual plan coverage and recent successful backups in the project dashboard rather than assuming a schedule.
-2. Maintain an independently protected database export using supported Supabase/`pg_dump` tooling and encryption. Obtain CLI syntax with `npx supabase db dump --help`; do not put database passwords in source control or shell history. Preserve public/private schema objects, their grants, functions and data. Account for Auth identities when planning a restore.
-3. Back up **Storage object bytes separately** through the supported Storage API or S3 interface into a private encrypted destination. Preserve original object paths and an object manifest. A SQL dump of `storage.objects` is metadata, not a backup of the documents themselves.
-4. Retain a copy of the application version, migrations, configuration names, email templates, and operational access instructions. Keep secret values in an appropriate secret store, separately from ordinary exports.
-5. Test a restore into an isolated project. Apply schema/grants/RLS, restore data and documents consistently, verify tenant/member mappings, compare journal counts and account balances, and test private downloads and report totals. Reconnect a staging app to it; never overwrite production as a rehearsal.
-6. Document recovery objectives and retention decisions with the owner/accountant. No jurisdictional record-retention period is assumed by this software.
+Everything the app stores (financial records, audit history, sign-ins, sessions, and receipt files) is in one Postgres database, so one database dump is a complete backup.
 
-Official reference: [Supabase database backups](https://supabase.com/docs/guides/platform/backups). Review the current provider documentation and service settings when implementing the operational backup process.
+1. Understand the provider’s restore window. Neon’s Free plan keeps only 6 hours of history, which protects against a recent mistake, not against an older one. A paid plan extends this.
+2. Keep your own regular, encrypted copy. With PostgreSQL client tools installed, `pg_dump --format=custom --no-owner "$DATABASE_URL_UNPOOLED" > sjss-YYYY-MM-DD.dump` produces a complete backup (all schemas: `public`, `private`, `auth`, `app_migrations`). Store it encrypted, outside the computer it was made on. Never commit dumps or database passwords to Git.
+3. Retain a copy of the application version, migrations, environment variable names, and operational access instructions. Keep secret values in an appropriate secret store, separately from ordinary exports.
+4. Test a restore into an isolated, empty Neon project. Database roles are not part of a dump, so first run this in the new project’s SQL editor: `create role anon nologin; create role authenticated nologin; grant authenticated to current_user;`. Then run `pg_restore --no-owner --dbname "<new project's direct URL>" sjss-YYYY-MM-DD.dump`. Point a staging copy of the app at it and verify sign-in, tenant/member mappings, journal counts and account balances, receipt downloads, and report totals. Never overwrite production as a rehearsal.
+5. Document recovery objectives and retention decisions with the owner/accountant. No jurisdictional record-retention period is assumed by this software.
 
-## Private documents and failed uploads
+## Private documents
 
-The upload endpoint accepts only PDF, PNG, and JPEG up to 3 MB, verifies MIME against file signatures, and writes a random safe path under `<organization>/<transaction>/<UUID>.<extension>`. Original names are sanitized for display. Retrieval verifies the authenticated user and current RLS permissions; there are no public URLs.
-
-Storage upload and attachment-row insertion span two systems. A network or linking failure can leave a private object without an attachment row. The UI reports this and leaves the transaction as a draft. Retries create new safe objects, not overwrites.
-
-For cleanup, an authorized operator should list candidate objects without an `attachments.path` match, review age and upload errors, verify that no transaction/document link exists, record an approval/audit note, and remove only confirmed orphans through the Storage API. Do not delete directly from Storage metadata tables. Never purge attached originals to correct posted records. No automatic purge or malware-scanning service is included.
+Receipts accept only PDF, PNG, and JPEG up to 3 MB. The app and the database both verify the file signature against the declared type. A receipt’s file and its attachment row are written in one transaction, so a failed upload leaves nothing behind and there are no orphaned files to clean up. Files and attachment rows are append-only (no update or delete), are readable only by users who may read the source transaction, and have no public URLs. Original names are sanitized for display. No automatic malware-scanning service is included.
 
 ## Retention
 
-`retention_months` is an optional review interval. It does not certify legal compliance and does not delete anything. Employee data is minimized. Define lawful retention, backup retention, restore testing, and document destruction with qualified local advice before enabling a retention job. The app keeps posted entries and audits immutable for ordinary users.
+`retention_months` is an optional review interval. It does not certify legal compliance and does not delete anything. Employee data is minimized. Define lawful retention, backup retention, restore testing, and document destruction with qualified local advice before enabling a retention job. The app keeps posted entries, receipt files, and audits immutable for ordinary users.
 
 ## Schema changes
 
-Use additive, reviewed migrations and a disposable database first. Create migration files through `npx supabase migration new NAME`. Run unit/database/browser tests and the database advisors. Review RLS and `EXECUTE` privileges after every new function/table. Keep the SQL posting rules and `lib/domain/accounting.ts` aligned; the SQL rules remain authoritative for bypass attempts.
+Add a new file in `db/migrations/` named `YYYYMMDDHHMMSS_description.sql`; never edit a migration that has already been applied (the runner refuses changed files). Test it on a disposable Neon branch first, then run unit/database/browser tests. Review RLS and `EXECUTE` privileges after every new function/table: the migration runner’s security check fails if any `public` table lacks RLS. Keep the SQL posting rules and `lib/domain/accounting.ts` aligned; the SQL rules remain authoritative.
 
-The application currently serializes commands per organization by locking its organization row. This is appropriate for a small team and prevents period-close/post races. It is not designed for high-throughput parallel posting. Measure before introducing more complex lock granularity.
+The application serializes commands per organization by locking its organization row. This is appropriate for a small team and prevents period-close/post races. It is not designed for high-throughput parallel posting. Measure before introducing more complex lock granularity.
 
-The snapshot RPC returns a consistent view of all authorized records in one statement. It intentionally avoids the default API row-limit truncation, but grows with tenant history. For larger businesses, migrate report aggregations into SQL and use explicit cursor pagination for lists before performance degrades. Keep user-facing exports and dashboard totals on the same accounting logic.
+The snapshot function returns a consistent view of all authorized records in one statement, but grows with tenant history. For larger businesses, migrate report aggregations into SQL and use explicit cursor pagination for lists before performance degrades. Keep user-facing exports and dashboard totals on the same accounting logic.
 
 ## Release checks
 
-Run `npm run check`, `npm run build`, and `npm run test:e2e`. Then run real-provider smoke tests on staging with the same migration and Vercel configuration. Check production dependency advisories, private bucket settings, auth confirmation, receipt download access, reversal history, report totals, and member revocation. Do not deploy a test adapter or test credentials to production.
+Run `npm run check`, `npm run build`, and `npm run test:e2e`. Then test on a staging Neon branch with the same migrations and Vercel configuration. Check production dependency advisories, sign-up confirmation and password-reset emails, receipt download access, reversal history, report totals, and member revocation. Do not deploy test fixtures or test credentials to production.

@@ -197,3 +197,6 @@ export interface Snapshot {
   periods: Period[];
   audit: Audit[];
 }
+
+/** Any JSON value returned by a database command. */
+export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];

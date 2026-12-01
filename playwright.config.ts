@@ -1,5 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
-const real = process.env.E2E_USE_REAL_SUPABASE === '1';
+// E2E_USE_REAL_DATABASE=1 runs against the DATABASE_URL in .env.local (a disposable Neon
+// branch, never production). Otherwise a throwaway in-memory Postgres is started.
+const real = process.env.E2E_USE_REAL_DATABASE === '1';
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
@@ -21,10 +23,10 @@ export default defineConfig({
     ...(!real
       ? [
           {
-            command: 'node tests/support/supabase-fixture.mjs',
-            url: 'http://127.0.0.1:54329/health',
+            command: 'node tests/support/db-fixture.mjs',
+            port: 54329,
             reuseExistingServer: false,
-            timeout: 30000,
+            timeout: 60000,
           },
         ]
       : []),
@@ -35,12 +37,17 @@ export default defineConfig({
       timeout: 120000,
       env: {
         SJSS_E2E: '1',
-        NEXT_PUBLIC_SUPABASE_URL: real
-          ? process.env.NEXT_PUBLIC_SUPABASE_URL!
-          : 'http://127.0.0.1:54329',
-        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: real
-          ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
-          : 'test-publishable-key',
+        // Links in test emails must point at this test server, never the real site.
+        APP_URL: 'http://127.0.0.1:3210',
+        DEV_MAIL_FILE: '.e2e-outbox.jsonl',
+        ALLOWED_SIGNUP_EMAILS: '',
+        ...(!real
+          ? {
+              DATABASE_URL:
+                'postgresql://postgres:postgres@127.0.0.1:54329/postgres?sslmode=disable',
+              DATABASE_POOL_MAX: '1',
+            }
+          : {}),
       },
     },
   ],

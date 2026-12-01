@@ -147,5 +147,3 @@ create or replace function public.business_snapshot(org_id uuid) returns jsonb l
 $$;
 revoke all on function public.business_snapshot(uuid) from public,anon;
 grant execute on function public.business_snapshot(uuid) to authenticated;
-
-notify pgrst, 'reload schema';

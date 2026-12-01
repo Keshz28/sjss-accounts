@@ -42,13 +42,16 @@ function draft(overrides: Record<string, unknown> = {}) {
 }
 beforeAll(async () => {
   db = new PGlite();
-  await db.exec(
-    `create role anon;create role authenticated;create schema auth;create table auth.users(id uuid primary key);create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;grant usage on schema auth to authenticated;grant execute on function auth.uid() to authenticated;insert into auth.users values('${alice}'),('${bob}');create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text,name text);alter table storage.objects enable row level security;grant usage on schema storage to authenticated;grant select,insert on storage.objects to authenticated;`,
-  );
-  for (const file of readdirSync('supabase/migrations')
+  // The real migrations, including the platform one that creates roles, auth.uid() and auth.users.
+  for (const file of readdirSync('db/migrations')
     .filter((f) => f.endsWith('.sql'))
     .sort())
-    await db.exec(readFileSync(`supabase/migrations/${file}`, 'utf8'));
+    await db.exec(readFileSync(`db/migrations/${file}`, 'utf8'));
+  await db.query(
+    `insert into auth.users(id,email,password_hash,email_confirmed_at)
+     values ($1,'alice@example.test','unused',now()),($2,'bob@example.test','unused',now())`,
+    [alice, bob],
+  );
   await user(alice);
   org = String(
     (
@@ -259,29 +262,59 @@ describe('Postgres migration, RLS and atomic accounting', () => {
     await user(alice);
     await cmd('member', { user_id: bob, role: 'bookkeeper', payroll_access: false });
   });
-  it('protects private receipt objects and rejects cross-tenant paths', async () => {
+  it('stores private receipt files atomically and rejects cross-tenant or disguised files', async () => {
     const tx = await cmd('save_draft', draft());
-    const path = `${org}/${tx.id}/receipt.pdf`;
-    await db.query("insert into storage.objects(bucket_id,name) values('receipts',$1)", [path]);
-    await cmd('attachment', {
-      transaction_id: tx.id,
-      path,
-      filename: 'Receipt.pdf',
-      mime: 'application/pdf',
-      size: 50,
-    });
+    const pdf = new TextEncoder().encode('%PDF-1.4 test receipt');
+    const attach = (o: string, payload: object, bytes: Uint8Array) =>
+      db.query<{ r: Record<string, unknown> }>('select public.add_attachment($1,$2::jsonb,$3) r', [
+        o,
+        JSON.stringify(payload),
+        bytes,
+      ]);
+    const meta = { transaction_id: tx.id, filename: 'Receipt.pdf', mime: 'application/pdf' };
+    const saved = (await attach(org, meta, pdf)).rows[0].r;
+    // The database chooses the storage path and size; callers cannot supply them.
+    expect(saved.path).toBe(`${org}/${tx.id}/${saved.id}.pdf`);
+    expect(saved.size).toBe(pdf.length);
+    const stored = await db.query<{ content: Uint8Array }>(
+      'select content from public.attachment_files where attachment_id=$1',
+      [saved.id],
+    );
+    expect(new TextDecoder().decode(stored.rows[0].content)).toBe('%PDF-1.4 test receipt');
+    // The old "link a file uploaded elsewhere" command can no longer create attachment rows.
     await expect(
-      db.query("insert into storage.objects(bucket_id,name) values('receipts',$1)", [
-        `${other}/${tx.id}/attack.pdf`,
-      ]),
-    ).rejects.toThrow('row-level security');
+      cmd('attachment', { ...meta, path: `${org}/${tx.id}/x.pdf`, size: 5 }),
+    ).rejects.toThrow('receipt upload');
+    await expect(
+      attach(org, meta, new TextEncoder().encode('MZ executable pretending to be a PDF')),
+    ).rejects.toThrow('do not match');
+    await expect(attach(other, meta, pdf)).rejects.toThrow('access');
+    await expect(
+      db.query(
+        'insert into public.attachment_files(attachment_id,org_id,content) values($1,$2,$3)',
+        [crypto.randomUUID(), org, pdf],
+      ),
+    ).rejects.toThrow('permission denied');
     await db.exec('reset role');
+    // Originals are append-only even for the owner connection.
+    await expect(db.exec('delete from public.attachment_files')).rejects.toThrow('append-only');
+    await expect(db.exec("update public.attachments set filename='x'")).rejects.toThrow(
+      'append-only',
+    );
     const stranger = '10000000-0000-4000-8000-000000000003';
-    await db.query('insert into auth.users values($1)', [stranger]);
+    await db.query(
+      "insert into auth.users(id,email,password_hash) values($1,'stranger@example.test','unused')",
+      [stranger],
+    );
     await user(stranger);
-    expect((await db.query('select * from storage.objects')).rows).toHaveLength(0);
     expect((await db.query('select * from public.attachments')).rows).toHaveLength(0);
+    expect((await db.query('select * from public.attachment_files')).rows).toHaveLength(0);
     await user(alice);
+  });
+  it('never exposes accounts, password hashes, sessions or email tokens to app users', async () => {
+    for (const table of ['users', 'sessions', 'email_tokens', 'rate_limits'])
+      await expect(db.query(`select * from auth.${table}`)).rejects.toThrow('permission denied');
+    expect((await db.query<{ id: string }>('select auth.uid() as id')).rows[0].id).toBe(alice);
   });
   it('defers balance enforcement even for privileged SQL and rolls back incomplete journals', async () => {
     const untouched = await cmd('save_draft', draft());

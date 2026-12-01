@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { PDFDocument } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
-const real = process.env.E2E_USE_REAL_SUPABASE === '1';
+const real = process.env.E2E_USE_REAL_DATABASE === '1';
 test('add a staff name during payment entry and reuse it without duplicates', async ({
   page,
 }, info) => {
@@ -55,7 +55,7 @@ test('sign in, post expense with receipt, record staff payment, report and expor
 }, info) => {
   test.skip(
     real && (!process.env.E2E_EMAIL || !process.env.E2E_PASSWORD),
-    'Set E2E_EMAIL and E2E_PASSWORD for a disposable real Supabase business.',
+    'Set E2E_EMAIL and E2E_PASSWORD for a disposable test business on a non-production database.',
   );
   if (real && process.env.E2E_ORG_ID)
     await page.context().addCookies([
@@ -344,4 +344,87 @@ test('track concurrent projects and export only the selected project', async ({ 
   await expect(
     page.getByRole('heading', { name: 'Project unavailable for new entries' }),
   ).toBeVisible();
+});
+
+/** Reads the newest emailed link of a kind from the dev outbox written by lib/server/mail.ts. */
+async function emailedLink(to: string, subject: RegExp) {
+  let link = '';
+  await expect
+    .poll(async () => {
+      const lines = (await readFile('.e2e-outbox.jsonl', 'utf8').catch(() => ''))
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { to: string; subject: string; link: string })
+        .filter((m) => m.to === to && subject.test(m.subject));
+      link = lines.at(-1)?.link ?? '';
+      return link;
+    })
+    .toContain('token=');
+  return link;
+}
+
+test('sign up, confirm email, reset a forgotten password, and reject the old one', async ({
+  page,
+}, info) => {
+  test.skip(real, 'Creates sign-ins; runs only against the disposable test database.');
+  const email = `new-${info.project.name}-${Date.now()}@example.test`;
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'New here? Create an account' }).click();
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('first-password-1234');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await expect(page.getByText(/Check your email for a confirmation link/)).toBeVisible();
+
+  // Signing in before confirming is refused and sends a fresh link.
+  // (React clears a form after its action runs, so the details are typed again.)
+  await page.getByRole('button', { name: 'Already have an account? Sign in' }).click();
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('first-password-1234');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByText(/Confirm your email address first/)).toBeVisible();
+
+  // Opening the link alone changes nothing; the button confirms and signs in.
+  await page.goto(await emailedLink(email, /Confirm/));
+  await page.getByRole('button', { name: 'Confirm my email' }).click();
+  await expect(page.getByRole('heading', { name: 'Your business, your books.' })).toBeVisible();
+
+  await page.context().clearCookies();
+  await page.goto('/login');
+  await page.getByRole('link', { name: 'Forgot your password?' }).click();
+  // Wait for the new page; the login page also has an "Email address" field.
+  await expect(page.getByRole('heading', { name: 'Forgot your password?' })).toBeVisible();
+  await page.getByLabel('Email address').fill(email);
+  await page.getByRole('button', { name: 'Email me a reset link' }).click();
+  await expect(page.getByText(/If that email has an account/)).toBeVisible();
+  const resetLink = await emailedLink(email, /Reset/);
+  await page.goto(resetLink);
+  await page.getByLabel('New password', { exact: true }).fill('second-password-5678');
+  await page.getByLabel('Repeat new password').fill('second-password-5678');
+  await page.getByRole('button', { name: 'Save new password' }).click();
+  await expect(page.getByRole('heading', { name: 'Your business, your books.' })).toBeVisible();
+
+  // Reset links are single-use.
+  await page.context().clearCookies();
+  await page.goto(resetLink);
+  await page.getByLabel('New password', { exact: true }).fill('third-password-9012');
+  await page.getByLabel('Repeat new password').fill('third-password-9012');
+  await page.getByRole('button', { name: 'Save new password' }).click();
+  await expect(page.getByText(/invalid or has expired/)).toBeVisible();
+
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('first-password-1234');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByText('Incorrect email or password.')).toBeVisible();
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('second-password-5678');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'Your business, your books.' })).toBeVisible();
+});
+
+test('protected pages and receipts require a session', async ({ page }) => {
+  await page.goto('/transactions');
+  await expect(page).toHaveURL(/\/login/);
+  const receipt = await page.request.get('/api/receipts/00000000-0000-4000-8000-000000000000');
+  expect(receipt.status()).toBe(401);
 });

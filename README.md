@@ -1,21 +1,24 @@
 # SJSS Accounts
 
-A working Next.js/TypeScript bookkeeping application for daily purchases, receipts, staff payments, and monthly reports. Supabase supplies authentication, Postgres, and private document storage. Designed for Vercel’s Node.js runtime.
+A working Next.js/TypeScript bookkeeping application for daily purchases, receipts, staff payments, and monthly reports. It needs only one external service: a Postgres database (Neon in production). Sign-in, sessions, and private receipt files are handled by the app and stored in that database. Designed for Vercel’s Node.js runtime.
 
 Business preferences confirmed for this implementation: **Malaysia, MYR, Asia/Kuala_Lumpur, cash-basis reporting**, with cash and online/bank-transfer payment methods. Statutory payroll, customer invoicing, tax setup, and inventory are deferred at the owner’s request. New organizations still require their owner to review the settings; nothing is jurisdiction-certified.
 
 ## Run locally
 
-Requires Node.js 22 or newer and npm. Node 24 was used for validation.
+Requires Node.js 22.9 or newer and npm. Node 24 was used for validation.
 
 ```sh
 npm ci
 cp .env.example .env.local
-# Fill in NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.
+# Fill in DATABASE_URL and DATABASE_URL_UNPOOLED (see "Neon setup").
+npm run db:migrate
 npm run dev
 ```
 
-Open http://localhost:3000. With no Supabase configuration the app shows an honest setup screen, not fictitious financial balances. After configuring the database below, create an account, confirm the email, sign in, and create your business workspace. Review the business settings before posting real records.
+Open http://localhost:3000. With no database configured the app shows an honest setup screen, not fictitious financial balances. After configuring the database, create an account, confirm the email, sign in, and create your business workspace. Review the business settings before posting real records.
+
+In local development you do not need email set up: confirmation and password-reset links are printed in the terminal running `npm run dev`. Alternatively, run `npm run user:confirm -- you@example.com` to confirm an account directly.
 
 For a local production build:
 
@@ -26,68 +29,69 @@ npm start
 
 JavaScript is required for entry forms. Client-handled forms stay disabled until their handlers are attached, and never submit financial details through URL query strings.
 
-## Supabase setup
+## Neon setup
 
-Use a **new or explicitly dedicated project** for this schema. Do not run the initial migration over unrelated tables with the same names. The pinned Supabase CLI is version 3; its remote-target syntax differs from older tutorials. Run `npx supabase <command> --help` before adapting commands.
+Use a **new, dedicated Neon project** for this schema. Use a separate Neon project or branch for testing; never run browser tests against production books.
 
-### Hosted project
-
-1. Create a Supabase project in your chosen region. Retain the database password in your password manager.
-2. Authenticate the CLI and link the intended project:
+1. Create a Neon project (Postgres 17, region **AWS Asia Pacific (Singapore)** for Malaysian users). Do **not** enable Neon Auth or the Neon Data API for this project: the app provides its own sign-in and its own `auth` schema.
+2. In **Connect**, copy two connection strings into `.env.local`:
+   - `DATABASE_URL`: the **pooled** string (host contains `-pooler`). The app uses this.
+   - `DATABASE_URL_UNPOOLED`: the same string with **connection pooling switched off**. Migrations use this.
+3. Run the migrations:
 
    ```sh
-   npx supabase login
-   npx supabase link YOUR_PROJECT_REF
-   npx supabase db push --remote --dry-run
-   npx supabase db push --remote
-   npx supabase db advisors --remote --type all
+   npm run db:status    # lists pending migrations, changes nothing
+   npm run db:migrate   # applies them; ends with a security self-check
    ```
 
-3. Alternatively, execute **every** file in `supabase/migrations/` in filename order (currently `20261103140511_accounting_foundation.sql`, `20261104125304_staff_descriptions_and_inline_creation.sql`, then `20261104155209_project_accounting.sql`) in the project’s SQL editor on an empty application schema. Prefer the CLI so migration history is tracked. Do not subsequently reapply the same migrations through another route without reconciling migration history.
-4. The migration creates all tables, indexes, constraints, RPCs, RLS policies, and the private `receipts` bucket. **Keep the `private` schema out of the Data API’s exposed schemas.** Expose `public`; retain normal Supabase-managed schemas. No `service_role` key is used by this application.
-5. In Supabase Authentication, enable email/password sign-in, email confirmation, and a minimum password length of 12. Configure production SMTP before inviting real users. Set the Site URL to the application’s exact origin and allow its `/auth/confirm` URL. Add the localhost confirmation URL for development.
-6. In the signup confirmation email template, use the token-hash flow handled by this app:
+   Each migration runs in its own transaction and is recorded (with a checksum) in `app_migrations.applied`, so re-running is safe and an edited, already-applied migration is refused. The final check confirms the app can switch to the restricted `authenticated` role and that every table has row-level security. If that check fails, stop and investigate before using the app.
 
-   ```html
-   <a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email"
-     >Confirm your email</a
-   >
-   ```
+4. Sign up and create the organization through the app. The initial chart of accounts is created atomically with the organization and its owner membership.
 
-7. Copy the project API URL and **publishable** key into `.env.local`. Use the correct project for each environment. Never put a database password or secret/service-role key in a `NEXT_PUBLIC_*` variable.
-8. Sign up and create the organization through the app. The initial chart of accounts is created atomically with the organization and its owner membership. Creating a Supabase Auth user alone does not create a business.
-9. Run the real-provider browser checks on a **disposable test business**, not production books, before accepting real records. Review Supabase’s security/performance advisors and confirm the bucket is private in the hosted project.
+The migrations create all tables, indexes, constraints, database functions, row-level security policies, the `anon`/`authenticated` roles, the `auth` schema (users, sessions, email tokens, rate limits), and the receipt file table. There is deliberately no seed file: sample transactions are never inserted into a real database (disposable test data lives only in `tests/`).
 
-### Local Supabase (Docker required)
+Neon’s strings end in `sslmode=require`; the app and scripts upgrade that to `sslmode=verify-full`, so the database certificate is always fully verified.
 
-```sh
-npx supabase start
-npx supabase db push
-```
+## Email
 
-Use the local API URL and public key printed by the CLI. Use the local mail inbox for confirmation emails. `supabase/config.toml` includes local auth defaults. `supabase/seed.sql` intentionally inserts no sample transactions. Never use `db reset` on a database with records you need to retain.
+Sign-up confirmation and password resets are sent by email over SMTP. Any provider works. A free option is a Gmail account with 2-Step Verification and an **app password**:
 
-This development environment had no Docker engine or configured hosted credentials, so the hosted/local Supabase service stack was not exercised here. The SQL migration was executed and tested with real Postgres behavior through PGlite; browser tests use a clearly isolated test adapter described below.
+| Variable        | Gmail value                                              |
+| --------------- | -------------------------------------------------------- |
+| `SMTP_HOST`     | `smtp.gmail.com`                                         |
+| `SMTP_PORT`     | `465`                                                    |
+| `SMTP_USER`     | the full Gmail address                                   |
+| `SMTP_PASSWORD` | the 16-character app password (not your normal password) |
+| `MAIL_FROM`     | e.g. `SJSS Accounts <the Gmail address>`                 |
+
+In production the app refuses sign-up and password resets with a clear message if SMTP or `APP_URL` is missing, rather than failing silently.
 
 ## Environment variables
 
-`.env.example` contains names only. `.env.local` and all other private environment files are ignored.
+`.env.example` contains names only. `.env.local` and all other private environment files are ignored by Git.
 
-| Name                                   | Purpose                                                                                                                     |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_SUPABASE_URL`             | Required Supabase project API URL.                                                                                          |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Required public/publishable client key. RLS is the data security boundary.                                                  |
-| `E2E_USE_REAL_SUPABASE`                | Set to `1` only to run browser tests against your configured disposable Supabase project.                                   |
-| `E2E_EMAIL`, `E2E_PASSWORD`            | Test-only login for a confirmed owner with an existing disposable organization. Never configure these on Vercel production. |
-| `E2E_ORG_ID`                           | Optional existing test organization UUID; otherwise the test user’s default membership is used.                             |
-| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`  | Optional local Chrome executable when Playwright’s bundled browser is unavailable.                                          |
+| Name                                  | Purpose                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`                        | Required. Neon **pooled** connection string, used by the app.                                                 |
+| `DATABASE_URL_UNPOOLED`               | Neon **direct** connection string, used by `npm run db:migrate` and `npm run user:confirm`.                   |
+| `APP_URL`                             | Required in production. The site’s public address (e.g. `https://accounts.example.com`), used in email links. |
+| `SMTP_HOST`, `SMTP_PORT`              | Outgoing mail server. Port 465 uses TLS directly; 587 uses STARTTLS.                                          |
+| `SMTP_USER`, `SMTP_PASSWORD`          | Mail server login. Required in production.                                                                    |
+| `MAIL_FROM`                           | Optional sender, e.g. `SJSS Accounts <you@gmail.com>`. Defaults to `SMTP_USER`.                               |
+| `ALLOWED_SIGNUP_EMAILS`               | Optional invite list: comma-separated emails and/or `@domain` entries allowed to sign up. Empty = anyone.     |
+| `DATABASE_POOL_MAX`                   | Optional per-instance connection limit (default 5).                                                           |
+| `E2E_USE_REAL_DATABASE`               | Set to `1` only to run browser tests against the `DATABASE_URL` in `.env.local` (a disposable Neon branch).   |
+| `E2E_EMAIL`, `E2E_PASSWORD`           | Test-only login for a confirmed owner with an existing disposable organization. Never set these on Vercel.    |
+| `E2E_ORG_ID`                          | Optional existing test organization UUID; otherwise the test user’s default membership is used.               |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Optional local Chrome executable when Playwright’s bundled browser is unavailable.                            |
 
 ## What is implemented
 
 - Responsive dashboard, income/expense and cash-balance trends, expense categories, exact currency formatting, accessible chart tables, empty states, and data-quality reminders.
 - Income, purchases/expenses, manual staff payments, transfers, owner contributions/drawings, supplier refunds, customer cash refunds, unpaid vendor bills, full bill settlements, and manual adjusting journals.
 - Split accounts, informational tax fields, references, notes/tags, safe payment-account preferences, drafts, posting confirmation, searchable/filterable transaction lists, and 20-row pages.
-- Private PDF/PNG/JPEG receipt uploads up to 3 MB, file signatures checked by the server, UUID object names, receipt flags, later attachments, and authenticated downloads.
+- Private PDF/PNG/JPEG receipt uploads up to 3 MB, stored in the database in the same transaction as their record. File signatures are checked by both the app and the database; receipts can be added later and are downloaded only through an authenticated route.
+- Email/password sign-in with email confirmation, **forgot-password reset by email**, 30-day sessions that also end after 7 days of inactivity, sign-out, and throttling of failed sign-ins, sign-ups, and emails.
 - Configurable chart of accounts, contact/vendor directory, restricted staff directory with free-text descriptions, staff creation directly in the payment form, a payment register, and per-member access management including revocation.
 - Immutable posted journals, dated reversal and replacement workflow, audit events, optimistic draft versions, duplicate-reference checks, and optional month locks with audited reopening.
 - CSV statement column mapping, signed amounts, date-format selection, preview, duplicate detection, exact-amount manual matching, audited unmatching, and visible movement differences. Statement imports never post ledger entries.
@@ -112,7 +116,7 @@ See [docs/ACCOUNTING.md](docs/ACCOUNTING.md) for examples and reporting rules.
 
 All money is integer minor units (`bigint` in Postgres; `BigInt` in the domain). There is no floating-point accounting arithmetic. Individual line and transaction amounts are capped at 999,999,999,999 minor units so JSON transport remains exact. Aggregations use `BigInt`. Only chart coordinates convert exact amounts to JavaScript numbers. The configured ISO currency’s precision is used, and extra fractional digits are rejected rather than silently rounded.
 
-The database recomputes totals from stored source splits or the staff-payment breakdown. It constructs journal lines itself. Client-submitted totals and journal previews are never trusted. Posting, reversals, and audit writes happen in a single RPC/database transaction. Deferred balance constraints also reject incomplete journals. Operations lock the organization row, giving a simple, dependable serialization boundary for small-business posting and period closing.
+The database recomputes totals from stored source splits or the staff-payment breakdown. It constructs journal lines itself. Client-submitted totals and journal previews are never trusted. Posting, reversals, and audit writes happen in a single database function call and transaction. Deferred balance constraints also reject incomplete journals. Operations lock the organization row, giving a simple, dependable serialization boundary for small-business posting and period closing.
 
 Important boundaries:
 
@@ -124,14 +128,17 @@ Important boundaries:
 - Capital assets are distinguished from expenses. There is no asset register, automatic depreciation, inventory costing, budgets, or automatic financial-year closing.
 - The cash report is explicitly a **cash movement report**, not a standards-certified cash flow statement. Statement comparisons show movements, not an independently verified opening/closing bank balance.
 - Current PDF font covers Latin text, including Malay. Unsupported script characters cause a clear export error rather than silent loss; CSV preserves Unicode. Add an appropriately licensed Noto font and regression tests before relying on PDF output in another script.
-- Transactions are paginated in the rendered list; the MVP reads a consistent tenant snapshot through one SQL statement. This prevents API row-limit truncation and inconsistent multi-query reports, but it is intended for small-business volumes. Move long histories to SQL aggregate reports and cursor-based queries before very large imports. Imports are capped at 1,000 rows per batch, charts at 120 months, audit UI at the latest 100 events (full history remains in Postgres).
+- Transactions are paginated in the rendered list; the MVP reads a consistent tenant snapshot through one SQL statement. This prevents truncation and inconsistent multi-query reports, but it is intended for small-business volumes. Move long histories to SQL aggregate reports and cursor-based queries before very large imports. Imports are capped at 1,000 rows per batch, charts at 120 months, audit UI at the latest 100 events (full history remains in Postgres).
+- Receipt files count towards database storage. Neon’s Free plan includes 1 GB per project; at up to 3 MB per receipt, plan on several hundred to a few thousand receipts depending on file sizes, then move to a paid plan (storage is billed per GB-month).
 - No automatic retention deletion. The optional retention setting is a review interval, not a legal requirement or a purge scheduler. Receipt files and financial history require an authorized operational retention process.
-- Account/contact/staff creation is available; editing/deactivation and ownership transfer require a future audited management workflow. Owner membership cannot be demoted or removed in the app.
-- Password reset/MFA management, automated malware scanning, operational alerting, and a complete downloadable database backup are deployment/operations work, not claimed as implemented UI features.
+- Account/contact/staff creation is available; editing/deactivation and ownership transfer require a future audited management workflow. Owner membership cannot be demoted or removed in the app. Members are added by user ID (shown on each user’s Settings page), not by email invitation.
+- Multi-factor authentication, automated malware scanning, operational alerting, and a complete downloadable database backup are deployment/operations work, not claimed as implemented UI features.
 
 ## Security model
 
-Every tenant-owned public table has RLS enabled and explicit read grants. Direct authenticated writes to financial tables are revoked. Composite foreign keys enforce `(org_id, id)` ownership across references. The public command wrapper is `SECURITY INVOKER`; its intentionally privileged implementation lives in the unexposed `private` schema, with a fixed empty search path, explicit `auth.uid()`/live membership checks, role checks for each operation, and narrowly granted execution. Anonymous callers cannot execute the command or snapshot functions.
+Every tenant-owned public table has row-level security (RLS) enabled and explicit read grants. Direct writes to financial tables are revoked. Composite foreign keys enforce `(org_id, id)` ownership across references. Each public command wrapper is `SECURITY INVOKER`; its intentionally privileged implementation lives in the `private` schema, with a fixed empty search path, explicit `auth.uid()`/live membership checks, role checks for each operation, and narrowly granted execution. Anonymous callers cannot execute the command or snapshot functions.
+
+How a request reaches the database (`lib/server/db.ts`): the app connects as the database owner, and every user request runs in one transaction that first does `set local role authenticated` and stores the signed-in user’s ID for `auth.uid()`. RLS, role checks, and audit attribution therefore apply to every query, and the settings end with the transaction, so nothing leaks between pooled connections. Only the sign-in code runs without the restricted role, and only against the `auth` tables, which the restricted role cannot read at all.
 
 | Role       | Access                                                                                                              |
 | ---------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -140,19 +147,25 @@ Every tenant-owned public table has RLS enabled and explicit read grants. Direct
 | Bookkeeper | Financial records, contacts, reports, statements; staff/payment detail only with explicit staff-payment permission. |
 | Staff      | Own expense drafts and their documents only; cannot post or read financial reports/journals/staff records.          |
 
-Account-level wage totals remain visible to bookkeepers so the financial statements balance. Staff identities, register breakdowns, source descriptions, and documents are separately restricted. Payroll journal descriptions are sanitized to “Staff payment”. Authorization is not based on editable user metadata. Removing membership takes effect on database reads immediately, even with an existing auth token.
+Account-level wage totals remain visible to bookkeepers so the financial statements balance. Staff identities, register breakdowns, source descriptions, and documents are separately restricted. Payroll journal descriptions are sanitized to “Staff payment”. Authorization is based on live membership rows, not user-editable data. Removing membership takes effect on the next request, even for a user who is already signed in.
 
-Supabase session cookies are refreshed in `proxy.ts`, and protected pages/actions verify the user with `getUser()`. Sensitive responses use `private, no-store`; do not add ISR or CDN caching to them. Next.js provides same-origin checks for Server Actions; all payloads are schema-validated again on the server. Private Storage policies check the tenant and source transaction on both upload and read. Files have no public URLs or overwrite/delete policy. Downloads are proxied through an authenticated route with attachment disposition and `nosniff`.
+Sign-in (`lib/server/auth.ts`, `lib/server/auth-actions.ts`):
 
-Storage upload and source-document registration cannot form one transaction across services. A linking failure leaves an unused private object and a safe draft; it does not silently post the transaction. See the orphan-file procedure in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+- Passwords are hashed with scrypt (N=2^17, r=8, p=1, per-password salt). Session and email tokens are 256-bit random values; only their SHA-256 hashes are stored.
+- The session cookie is `HttpOnly`, `SameSite=Lax`, and in production `Secure` with the `__Host-` prefix. Sessions expire after 30 days, or 7 days without activity. Signing out deletes the session in the database.
+- Email links are single-use and expire (confirmation 24 hours, reset 1 hour). Opening a link only shows a button, so email security scanners that pre-open links cannot consume it. A password reset signs out every other session.
+- Sign-up and forgot-password replies are identical whether or not an account exists. Failed sign-ins are limited per email (10 per 15 minutes) and per IP (20 per 15 minutes); sign-ups per IP (10 per hour); emails per address (3 per hour).
+- Email links are built from `APP_URL`, never from the request’s Host header.
+
+Sensitive responses use `private, no-store`; do not add ISR or CDN caching to them. Next.js provides same-origin checks for Server Actions; all payloads are schema-validated again on the server. Receipt files are stored together with their attachment row in one transaction (no orphaned files), protected by the same RLS as their transaction, and append-only: neither files nor attachment records can be updated or deleted, even by privileged SQL. Downloads go through an authenticated route with attachment disposition and `nosniff`.
 
 ## Tests and quality checks
 
 ```sh
-npm run check           # ESLint, TypeScript, domain/report/Postgres tests
+npm run check           # ESLint, TypeScript, domain/report/auth/Postgres tests
 npm run build           # Production Next.js build
 npx playwright install chromium
-npm run test:e2e        # Isolated desktop and mobile browser smoke tests
+npm run test:e2e        # Isolated desktop and mobile browser tests
 ```
 
 If you already have Chrome installed and the browser download is blocked:
@@ -161,51 +174,49 @@ If you already have Chrome installed and the browser download is blocked:
 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' npm run test:e2e
 ```
 
-The normal browser suite starts a loopback-only test adapter (`tests/support/supabase-fixture.mjs`) with disposable in-memory Postgres data and a separate Next dev server. It exercises the real migration, RLS roles, application forms, SSR cookies, posting RPCs, receipt handling, staff payments, report pages, and PDF/CSV downloads. **The adapter is not Supabase Auth/PostgREST/Storage itself and is not imported into the deployed app.** It has no persistence and must never be used for real records.
+The browser suite starts `tests/support/db-fixture.mjs`: a disposable in-memory Postgres (PGlite) that runs the real migrations and is served over the normal Postgres protocol on `127.0.0.1:54329`. The app connects to it exactly as it connects to Neon, so the suite exercises the real schema, RLS roles, sign-up/confirmation/password reset, session cookies, posting functions, receipt storage, staff payments, report pages, and PDF/CSV downloads. Test emails are written to `.e2e-outbox.jsonl` and never sent. The fixture is never imported by the app, has no persistence, and must never be used for real records.
 
-To additionally verify the actual provider integration, create a disposable Supabase project/business, set the required variables in your shell, then run:
+To also verify against Neon, create a disposable Neon branch with a confirmed test owner and business, point `.env.local` at it, then run:
 
 ```sh
-E2E_USE_REAL_SUPABASE=1 npm run test:e2e
+E2E_USE_REAL_DATABASE=1 E2E_EMAIL=... E2E_PASSWORD=... npm run test:e2e
 ```
 
-This writes test transactions and staff records. It deliberately does not delete posted history. Use a dedicated test user/organization/project. Do not expose test credentials or use a real business for this test.
+This writes test transactions and staff records and deliberately does not delete posted history. Never run it against production books.
 
-Tests cover balance enforcement, exact minor units, invalid/zero/negative inputs, reversals, period locks, transaction atomicity, cross-tenant references, anonymous access, private receipt RLS, staff confidentiality, membership revocation, duplicate imports/references, cash/accrual dates, capitalization, historical aging, timezone boundaries, CSV escaping, and PDF pagination. Hosted Supabase email delivery, gateway behavior, and Vercel deployment remain environment-dependent checks.
+Tests cover balance enforcement, exact minor units, invalid/zero/negative inputs, reversals, period locks, transaction atomicity, cross-tenant references, anonymous access, private receipt RLS and file-signature checks, hidden auth tables, password hashing, staff confidentiality, membership revocation, duplicate imports/references, cash/accrual dates, capitalization, historical aging, timezone boundaries, CSV escaping, PDF pagination, and the full sign-up/confirm/reset flow. Real email delivery and the Vercel deployment remain environment-dependent checks.
 
-Next.js was upgraded to 16.4.6 on 2026-12-01 to fix advisories affecting 16.0.0–16.4.4 (the build refuses to run on affected versions). After that upgrade, `npm audit --omit=dev` reported no production dependency vulnerabilities. The full audit reported moderate `minimatch` advisories in the ESLint development-tool dependency chain. Do not apply `npm audit fix --force` blindly: npm’s suggested fix downgrades core lint tooling across major versions. Reassess upstream updates in CI and keep the lockfile pinned.
+Next.js was upgraded to 16.4.6 on 2026-12-01 to fix advisories affecting 16.0.0–16.4.4 (the build refuses to run on affected versions). `npm audit --omit=dev` reports no production dependency vulnerabilities. The full audit reports moderate `minimatch` advisories in the ESLint development-tool dependency chain only. Do not apply `npm audit fix --force` blindly: npm’s suggested fix downgrades core lint tooling across major versions. Reassess upstream updates in CI and keep the lockfile pinned.
 
 ## Deploy to Vercel
 
-1. Put this directory in your Git repository and import it into Vercel. Select the Next.js preset and a supported Node 22+ runtime. The framework build is `npm run build`; installation is `npm ci`.
-2. Apply the Supabase migration to the intended production project and review the security advisor first. Use a separate Supabase project for Preview deployments.
-3. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in Vercel for the appropriate environment. Never add test passwords or a service-role key. Redeploy after changing public environment variables, which are resolved during the build.
-4. Deploy using Vercel’s normal Git deployment. This is a server application, **not** a static export. PDF generation needs the Node runtime and the bundled `public/fonts/NotoSans-Regular.ttf` file.
-5. Set the Supabase Auth Site URL and confirmation template to the production origin; allow only intended callback URLs. Confirm SMTP delivery, sign-in, cookie refresh, and sign-out on the deployed domain.
-6. Run the smoke workflow in a disposable staging business: expense plus receipt, staff payment, monthly report, PDF/CSV, reversal, period lock, and cross-user access. Confirm previews are protected and are not connected to production books.
-7. Configure backups, monitoring, and an owner-approved restore drill before accepting real business records. Deployment does not run migrations or import sample transactions automatically.
-
-No hosted deployment or remote migration is performed merely by running the application. This repository includes all source and setup instructions; selecting and configuring the actual Supabase/Vercel projects is the remaining infrastructure step.
+1. Import the GitHub repository into Vercel. Select the Next.js preset and a Node 22+ runtime. The build is `npm run build`; installation is `npm ci`.
+2. Run `npm run db:migrate` against the production Neon project from your computer first. Deployment never runs migrations automatically.
+3. In Vercel → Settings → Environment Variables (Production), set `DATABASE_URL` (pooled), `APP_URL` (the production address), and the `SMTP_*`/`MAIL_FROM` variables. Optionally set `ALLOWED_SIGNUP_EMAILS`. Do not add `DATABASE_URL_UNPOOLED`, test passwords, or `E2E_*` variables. Redeploy after changing variables.
+4. Preview deployments must not use production books: either leave `DATABASE_URL` unset for Preview (previews then show the setup screen) or point Preview at a separate Neon branch.
+5. This is a server application, **not** a static export. PDF generation needs the Node runtime and the bundled `public/fonts/NotoSans-Regular.ttf` file.
+6. On the live site: sign up, receive the confirmation email, sign in, sign out, and use “Forgot your password?” once.
+7. Run the smoke workflow in a disposable test business: expense plus receipt, staff payment, monthly report, PDF/CSV, reversal, period lock, and cross-user access.
+8. Decide on backups before accepting real records (see [docs/OPERATIONS.md](docs/OPERATIONS.md)).
 
 ## Backups, exports, and maintenance
 
-See [docs/OPERATIONS.md](docs/OPERATIONS.md) for backup/restore, retention, member access, orphan uploads, and schema maintenance. Reports are useful exports, but CSV/PDF reports are not a full restorable backup. Back up Postgres data, auth configuration, and Storage objects separately, then test restoring their relationships.
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for backup/restore, retention, member access, and schema maintenance. Reports are useful exports, but CSV/PDF reports are not a full restorable backup. Because users, sessions, and receipt files are all in Postgres, one database backup (`pg_dump`) captures everything the app stores.
 
 ## Architecture
 
 ```text
-app/                       Routes, server-rendered screens, downloads
-components/                Responsive forms, tables, charts, navigation
-lib/domain/                Exact money, validation, accounting, reports, CSV import
-lib/server/                Authenticated services/actions, snapshots, PDF exports
-lib/supabase/              SSR client and typed schema contract
-supabase/migrations/       Schema, posting engine, RLS, private bucket policies
-supabase/seed.sql           Deliberately empty; no production demo money
-tests/                    Unit and Postgres integration tests
-e2e/                      Desktop/mobile workflow tests
-docs/                     Accounting conventions and operations
+app/                    Routes, server-rendered screens, auth pages, downloads
+components/             Responsive forms, tables, charts, navigation
+lib/domain/             Exact money, validation, accounting, reports, CSV import
+lib/server/             Database access, sign-in/sessions, email, actions, snapshots, PDF exports
+db/migrations/          Schema, roles, auth tables, posting engine, RLS, receipt files
+scripts/                Migration runner and account-confirmation helper
+tests/                  Unit, auth, and Postgres integration tests; browser test database
+e2e/                    Desktop/mobile workflow tests
+docs/                   Accounting conventions and operations
 ```
 
-Database-generated transport types can be refreshed with `npx supabase gen types --remote --schema public` into a review file. The application contract in `lib/supabase/database.types.ts` intentionally normalizes monetary JSON numbers into strings at the server boundary; review generated changes before replacing that contract.
+The database returns monetary values inside JSON as numbers; `lib/server/data.ts` normalizes them to strings at the server boundary, and the domain code converts them to `BigInt`. Dates and timestamps are returned as the exact strings Postgres produces.
 
-Implementation references: [Supabase SSR](https://supabase.com/docs/guides/auth/server-side/creating-a-client), [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security), [Storage access control](https://supabase.com/docs/guides/storage/security/access-control), and [Next.js deployment](https://nextjs.org/docs/app/getting-started/deploying). Malaysian statutory payroll was researched but deliberately not implemented after the scope clarification; future work must verify then-current official KWSP, PERKESO, and HASiL rules and employee eligibility.
+Implementation references: [Neon connection pooling](https://neon.com/docs/connect/connection-pooling), [Postgres row-level security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html), [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), and [Next.js deployment](https://nextjs.org/docs/app/getting-started/deploying). Malaysian statutory payroll was researched but deliberately not implemented after the scope clarification; future work must verify then-current official KWSP, PERKESO, and HASiL rules and employee eligibility.

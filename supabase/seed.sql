@@ -1,3 +1,0 @@
--- Intentionally empty: never insert fictional financial data into a real business.
--- Every newly created organization receives its chart of accounts through create_org.
--- Disposable demo data lives only in tests/fixtures.ts and the test-only browser adapter.

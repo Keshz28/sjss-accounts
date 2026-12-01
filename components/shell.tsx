@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   FolderKanban,
 } from 'lucide-react';
-import { signOut } from '@/lib/server/actions';
+import { signOut } from '@/lib/server/auth-actions';
 import type { Organization, Membership } from '@/lib/domain/types';
 export function Shell({
   org,

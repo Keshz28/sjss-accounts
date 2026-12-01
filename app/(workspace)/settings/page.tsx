@@ -4,12 +4,19 @@ import { OrganizationForm } from '@/components/organization-form';
 import { CommandForm } from '@/components/command-form';
 import { chooseOrganization } from '@/lib/server/actions';
 import { today } from '@/lib/domain/validation';
+import { asUser } from '@/lib/server/db';
+import type { Membership, Organization } from '@/lib/domain/types';
 export default async function Settings() {
   const s = await snapshot();
   if (!['owner', 'admin'].includes(s.membership.role)) redirect('/');
-  const { user, memberships, db } = await context();
-  const { data: orgs } = await db.from('organizations').select('*');
-  const { data: members } = await db.from('memberships').select('*').eq('org_id', s.org.id);
+  const { user, memberships } = await context();
+  // Row-level security limits both lists to businesses/members this user may see.
+  const { orgs, members } = await asUser(user.id, async (sql) => ({
+    orgs: await sql<Organization>('select * from public.organizations order by name'),
+    members: await sql<Membership>('select * from public.memberships where org_id = $1', [
+      s.org.id,
+    ]),
+  }));
   return (
     <>
       <div className="page-heading">
@@ -201,8 +208,9 @@ export default async function Settings() {
             consult a qualified accountant for tax and payroll obligations.
           </p>
           <p>
-            Export reports as CSV/PDF regularly. Database and receipt backups are separate; see
-            README.md for backup, restore, deployment, and retention instructions.
+            Export reports as CSV/PDF regularly. Receipt files are stored in the database, so a
+            database backup includes them; see README.md for backup, restore, deployment, and
+            retention instructions.
           </p>
         </section>
       </div>

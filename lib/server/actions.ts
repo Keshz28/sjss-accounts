@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { supabase } from '@/lib/supabase/server';
+import { asUser } from './db';
 import { context, snapshot } from './data';
 import {
   organizationSchema,
@@ -13,8 +13,15 @@ import {
 } from '@/lib/domain/validation';
 import { prepareTransaction } from '@/lib/domain/accounting';
 import type { TransactionInput } from '@/lib/domain/validation';
-import type { Json } from '@/lib/supabase/database.types';
+import type { Json } from '@/lib/domain/types';
 export type Result = { ok: boolean; message: string; data?: Json };
+/** Calls one database command as the signed-in user, in its own transaction. */
+async function rpc(userId: string, call: string, params: unknown[]): Promise<Json> {
+  const [row] = await asUser(userId, (sql) =>
+    sql<{ result: Json }>(`select ${call} as result`, params),
+  );
+  return row.result;
+}
 function failure(error: unknown): Result {
   return {
     ok: false,
@@ -27,36 +34,6 @@ function failure(error: unknown): Result {
             ? String(error.message)
             : 'The action could not be completed.',
   };
-}
-export async function authAction(_state: Result, form: FormData): Promise<Result> {
-  try {
-    const email = z.email().parse(form.get('email')),
-      password = z
-        .string()
-        .min(12, 'Use at least 12 characters.')
-        .max(128)
-        .parse(form.get('password'));
-    const db = await supabase();
-    const signup = form.get('mode') === 'signup';
-    const { error } = signup
-      ? await db.auth.signUp({ email, password })
-      : await db.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    if (signup)
-      return {
-        ok: true,
-        message: 'Account created. Check your email to confirm it, then sign in.',
-      };
-  } catch (e) {
-    return failure(e);
-  }
-  redirect('/');
-}
-export async function signOut() {
-  const db = await supabase();
-  await db.auth.signOut();
-  (await cookies()).delete('sjss-org');
-  redirect('/login');
 }
 export async function chooseOrganization(form: FormData) {
   const { memberships } = await context();
@@ -73,7 +50,7 @@ export async function chooseOrganization(form: FormData) {
 }
 export async function saveOrganization(raw: unknown, create = false): Promise<Result> {
   try {
-    const { db, membership } = await context();
+    const { user, membership } = await context();
     const p = organizationSchema.parse(raw);
     if (!Intl.supportedValuesOf('currency').includes(p.currency))
       throw new Error('Choose a supported ISO currency code.');
@@ -81,12 +58,11 @@ export async function saveOrganization(raw: unknown, create = false): Promise<Re
       style: 'currency',
       currency: p.currency,
     }).resolvedOptions().maximumFractionDigits;
-    const { data, error } = await db.rpc('accounting_command', {
-      org_id: create ? null : (membership?.org_id ?? null),
-      action: create ? 'create_org' : 'settings',
-      payload: { ...p, precision } as Json,
-    });
-    if (error) throw error;
+    const data = await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
+      create ? null : (membership?.org_id ?? null),
+      create ? 'create_org' : 'settings',
+      JSON.stringify({ ...p, precision }),
+    ]);
     if (create) {
       const id = (data as { id: string }).id;
       (await cookies()).set('sjss-org', id, {
@@ -106,12 +82,11 @@ export async function saveDraft(raw: TransactionInput): Promise<Result> {
   try {
     const s = await snapshot();
     const p = prepareTransaction(raw, s.accounts, s.org.precision);
-    const { db } = await context();
-    const { data, error } = await db.rpc('save_transaction_draft', {
-      org_id: s.org.id,
-      payload: p as unknown as Json,
-    });
-    if (error) throw error;
+    const { user } = await context();
+    const data = await rpc(user.id, 'public.save_transaction_draft($1, $2::jsonb)', [
+      s.org.id,
+      JSON.stringify(p),
+    ]);
     if (p.payment_account_id && s.accounts.some((a) => a.id === p.payment_account_id && a.is_cash))
       (await cookies()).set(`sjss-payment-${s.org.id}`, p.payment_account_id, {
         httpOnly: true,
@@ -179,26 +154,25 @@ export async function command(action: keyof typeof schemas, payload: unknown): P
   try {
     if (!Object.hasOwn(schemas, action)) throw new Error('Unknown action.');
     const p = schemas[action].parse(payload);
-    const { db, membership } = await context();
+    const { user, membership } = await context();
     if (!membership) throw new Error('Create a business first.');
-    const { data, error } =
+    const data =
       action === 'project' || action === 'project_update'
-        ? await db.rpc('project_command', {
-            org_id: membership.org_id,
-            action: action === 'project' ? 'create' : 'update',
-            payload: { ...p, ...(action === 'project' ? { id: crypto.randomUUID() } : {}) } as Json,
-          })
+        ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [
+            membership.org_id,
+            action === 'project' ? 'create' : 'update',
+            JSON.stringify({ ...p, ...(action === 'project' ? { id: crypto.randomUUID() } : {}) }),
+          ])
         : action === 'staff'
-          ? await db.rpc('create_staff_member', {
-              org_id: membership.org_id,
-              payload: { ...p, id: crypto.randomUUID() } as Json,
-            })
-          : await db.rpc('accounting_command', {
-              org_id: membership.org_id,
+          ? await rpc(user.id, 'public.create_staff_member($1, $2::jsonb)', [
+              membership.org_id,
+              JSON.stringify({ ...p, id: crypto.randomUUID() }),
+            ])
+          : await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
+              membership.org_id,
               action,
-              payload: p as Json,
-            });
-    if (error) throw error;
+              JSON.stringify(p),
+            ]);
     revalidatePath('/', 'layout');
     return {
       ok: true,
@@ -214,7 +188,7 @@ export async function command(action: keyof typeof schemas, payload: unknown): P
 }
 export async function uploadReceipt(form: FormData): Promise<Result> {
   try {
-    const { db, membership } = await context();
+    const { user, membership } = await context();
     if (!membership) throw new Error('Select a business.');
     const transactionId = z.uuid().parse(form.get('transaction_id'));
     const file = form.get('file');
@@ -230,27 +204,17 @@ export async function uploadReceipt(form: FormData): Promise<Result> {
           : null;
     if (!mime || mime !== file.type)
       throw new Error('The file contents do not match an allowed PDF, JPEG, or PNG.');
-    const ext = mime === 'application/pdf' ? 'pdf' : mime === 'image/png' ? 'png' : 'jpg';
-    const path = `${membership.org_id}/${transactionId}/${crypto.randomUUID()}.${ext}`;
-    const { error: uploadError } = await db.storage
-      .from('receipts')
-      .upload(path, bytes, { contentType: mime, upsert: false });
-    if (uploadError) throw uploadError;
-    const { data, error } = await db.rpc('accounting_command', {
-      org_id: membership.org_id,
-      action: 'attachment',
-      payload: {
+    // The file and its attachment record are saved in one database transaction: either both
+    // are stored or neither is. The database re-checks access, size and file signature.
+    const data = await rpc(user.id, 'public.add_attachment($1, $2::jsonb, $3::bytea)', [
+      membership.org_id,
+      JSON.stringify({
         transaction_id: transactionId,
-        path,
         filename: file.name.replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(0, 160),
         mime,
-        size: file.size,
-      },
-    });
-    if (error)
-      throw new Error(
-        `Document uploaded but could not be linked: ${error.message}. Retry the attachment; the draft remains safe.`,
-      );
+      }),
+      Buffer.from(bytes),
+    ]);
     revalidatePath('/', 'layout');
     return { ok: true, message: 'Receipt attached privately.', data };
   } catch (e) {

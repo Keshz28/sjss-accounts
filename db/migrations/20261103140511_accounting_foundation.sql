@@ -350,10 +350,9 @@ begin
   update public.transactions set status='posted',version=version+1 where id=tx.id;
   perform private.audit(o,'transaction.posted',tx.id,to_jsonb(tx),jsonb_build_object('entry_id',e,'debit',d,'credit',c));return jsonb_build_object('id',tx.id);
  elsif action='attachment' then
-  if not private.can_read_transaction(o,(p->>'transaction_id')::uuid) then raise exception 'Transaction access required.';end if;
-  if not exists(select 1 from storage.objects where bucket_id='receipts' and name=p->>'path') then raise exception 'Upload the document before linking it.';end if;
-  insert into public.attachments(org_id,transaction_id,path,filename,mime,size) values(o,(p->>'transaction_id')::uuid,p->>'path',p->>'filename',p->>'mime',(p->>'size')::int) returning id,to_jsonb(attachments.*) into n,out_json;
-  perform private.audit(o,'attachment.added',n,null,out_json);return out_json;
+  -- Receipt bytes and their attachment row are stored together by public.add_attachment
+  -- (migration 20261201000000). Linking a row without its file is not allowed.
+  raise exception 'Attach receipts with the receipt upload form.';
  elsif action='import_bank' then
   if r='staff' then raise exception 'Bookkeeper access required.';end if;
   if not exists(select 1 from public.accounts where org_id=o and id=(p->>'account_id')::uuid and is_cash and active) then raise exception 'Select a cash/bank account.';end if;
@@ -396,10 +395,7 @@ grant execute on function private.role_for(uuid),private.can_payroll(uuid),priva
 revoke all on function public.accounting_command(uuid,text,jsonb) from public,anon;
 grant execute on function public.accounting_command(uuid,text,jsonb) to authenticated;
 
-insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) values('receipts','receipts',false,3145728,array['application/pdf','image/jpeg','image/png']) on conflict(id) do nothing;
--- No overwrite/delete policy: originals remain available for audit. Random object names avoid collisions.
-create policy receipt_read on storage.objects for select to authenticated using(bucket_id='receipts' and exists(select 1 from public.transactions t where split_part(name,'/',1)=t.org_id::text and split_part(name,'/',2)=t.id::text and private.can_read_transaction(t.org_id,t.id)));
-create policy receipt_insert on storage.objects for insert to authenticated with check(bucket_id='receipts' and exists(select 1 from public.transactions t where split_part(name,'/',1)=t.org_id::text and split_part(name,'/',2)=t.id::text and private.can_read_transaction(t.org_id,t.id)));
+-- Receipt files are stored in Postgres (public.attachment_files, migration 20261201000000).
 
 -- One database statement gives dashboard/reports a consistent RLS-filtered snapshot.
 create function public.business_snapshot(org_id uuid) returns jsonb language sql stable security invoker set search_path='' as $$

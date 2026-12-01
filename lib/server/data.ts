@@ -2,25 +2,24 @@ import 'server-only';
 import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { configured, supabase } from '@/lib/supabase/server';
-import type { Snapshot } from '@/lib/domain/types';
+import { asUser, configured } from './db';
+import { currentUser } from './auth';
+import type { Membership, Snapshot } from '@/lib/domain/types';
 export const context = cache(async () => {
   if (!configured()) redirect('/setup');
-  const db = await supabase();
-  const {
-    data: { user },
-    error,
-  } = await db.auth.getUser();
-  if (error || !user) redirect('/login');
-  const { data: memberships, error: me } = await db
-    .from('memberships')
-    .select('*')
-    .eq('user_id', user.id);
-  if (me)
+  const user = await currentUser();
+  if (!user) redirect('/login');
+  let memberships: Membership[];
+  try {
+    memberships = await asUser(user.id, (sql) =>
+      sql<Membership>('select * from public.memberships where user_id = $1', [user.id]),
+    );
+  } catch {
     throw new Error('Unable to read business membership. Apply the database migration and retry.');
+  }
   const selected = (await cookies()).get('sjss-org')?.value;
-  const membership = memberships?.find((m) => m.org_id === selected) ?? memberships?.[0];
-  return { db, user, membership, memberships: memberships ?? [] };
+  const membership = memberships.find((m) => m.org_id === selected) ?? memberships[0];
+  return { user, membership, memberships };
 });
 const monetary = new Set([
   'amount',
@@ -46,10 +45,18 @@ function normalize(value: unknown): unknown {
   return value;
 }
 export const snapshot = cache(async (): Promise<Snapshot> => {
-  const { db, membership } = await context();
+  const { user, membership } = await context();
   if (!membership) redirect('/onboarding');
-  const { data, error } = await db.rpc('business_snapshot', { org_id: membership.org_id });
-  if (error) throw new Error(`Cannot load accounting data: ${error.message}`);
+  let data: unknown;
+  try {
+    [{ data }] = await asUser(user.id, (sql) =>
+      sql<{ data: unknown }>('select public.business_snapshot($1) as data', [membership.org_id]),
+    );
+  } catch (error) {
+    throw new Error(
+      `Cannot load accounting data: ${error instanceof Error ? error.message : 'database error'}`,
+    );
+  }
   const result = normalize(data) as Snapshot;
   if (!result?.org || !result.membership)
     throw new Error('Business access is no longer available.');
