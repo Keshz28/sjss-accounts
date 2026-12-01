@@ -39,6 +39,26 @@ export function payrollNet(
     throw new Error('Gross pay and net paid must be positive; deductions cannot consume all pay.');
   return { gross, additions, reimbursements, deductions, employer, net };
 }
+// Which account types each transaction type may be booked to. The database enforces the
+// same rule when posting; the form uses this to list only accounts that will be accepted.
+const allowedTypes: Record<string, Account['type'][]> = {
+  expense: ['expense', 'asset'],
+  bill: ['expense', 'asset'],
+  income: ['income'],
+  contribution: ['equity'],
+  drawing: ['equity'],
+  transfer: ['asset'],
+  refund: ['expense', 'asset'],
+  credit_note: ['income'],
+  bill_payment: ['liability'],
+};
+export function accountFitsKind(kind: string, a: Pick<Account, 'type' | 'is_cash'>) {
+  if (kind === 'adjustment') return true;
+  if (!allowedTypes[kind]?.includes(a.type)) return false;
+  if (['expense', 'bill', 'refund'].includes(kind) && a.is_cash) return false;
+  if (kind === 'transfer' && !a.is_cash) return false;
+  return true;
+}
 export function prepareTransaction(raw: TransactionInput, accounts: Account[], precision: number) {
   const input = transactionSchema.parse(raw);
   const get = (id: string | null | undefined) => {
@@ -92,22 +112,10 @@ export function prepareTransaction(raw: TransactionInput, accounts: Account[], p
     const creditSplits = ['income', 'contribution', 'refund', 'credit_note'].includes(input.kind);
     for (const s of splits) {
       const a = get(s.account_id);
-      const allowed: Record<string, string[]> = {
-        expense: ['expense', 'asset'],
-        bill: ['expense', 'asset'],
-        income: ['income'],
-        contribution: ['equity'],
-        drawing: ['equity'],
-        transfer: ['asset'],
-        refund: ['expense', 'asset'],
-        credit_note: ['income'],
-        bill_payment: ['liability'],
-      };
-      if (
-        !allowed[input.kind]?.includes(a.type) ||
-        (['expense', 'bill', 'refund'].includes(input.kind) && a.is_cash)
-      )
-        throw new Error(`Choose an appropriate ${input.kind.replace('_', ' ')} account.`);
+      if (!accountFitsKind(input.kind, a))
+        throw new Error(
+          `“${a.name}” can’t be used for this transaction type. Pick one of the accounts listed.`,
+        );
       if (input.kind === 'transfer' && (!a.is_cash || a.id === pay!.id))
         throw new Error('Transfer to a different cash/bank account.');
       // A customer credit note returns cash: debit income, credit cash.

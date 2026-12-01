@@ -9,7 +9,7 @@ import type { Transaction, Kind, Staff, Project } from '@/lib/domain/types';
 import type { TransactionFormData } from './form-data';
 import type { TransactionInput } from '@/lib/domain/validation';
 import { decimal, money } from '@/lib/domain/money';
-import { prepareTransaction } from '@/lib/domain/accounting';
+import { prepareTransaction, accountFitsKind } from '@/lib/domain/accounting';
 const kinds: { value: Kind; label: string }[] = [
   { value: 'expense', label: 'Purchase / expense' },
   { value: 'income', label: 'Income / receipt' },
@@ -86,25 +86,23 @@ export function TransactionForm({
           .map((x) => ({ account_id: x.account_id, amount: dec(x.amount), side: x.side }))
       : [{ account_id: '', amount: '', side: 'debit' }],
   );
+  // Only accounts the posting rules accept for this type are offered, so a wrong pick is
+  // impossible rather than an error at save time.
+  const splitAccounts = s.accounts.filter(
+    (a) => a.active && accountFitsKind(kind, a) && !(kind === 'transfer' && a.id === payment),
+  );
   function changeKind(next: Kind) {
     setKind(next);
-    const type =
-      next === 'income' || next === 'credit_note'
-        ? 'income'
-        : next === 'contribution' || next === 'drawing'
-          ? 'equity'
-          : next === 'bill_payment'
-            ? 'liability'
-            : next === 'transfer'
-              ? 'asset'
-              : 'expense';
-    const a =
-      next === 'transfer'
-        ? cash.find((a) => a.id !== payment)
-        : s.accounts.find((a) => a.type === type && a.active && !a.is_cash);
+    const fits = s.accounts.filter(
+      (a) => a.active && accountFitsKind(next, a) && !(next === 'transfer' && a.id === payment),
+    );
+    const preferred = { contribution: '3000', drawing: '3100' }[next as string];
+    const a = fits.find((a) => a.code === preferred) ?? fits[0];
+    // Expense-like types have many sensible categories, so let the user choose unless only one fits.
+    const choose = ['expense', 'bill', 'refund', 'adjustment'].includes(next) && fits.length > 1;
     setSplits([
       {
-        account_id: ['expense', 'bill', 'refund', 'adjustment'].includes(next) ? '' : (a?.id ?? ''),
+        account_id: choose ? '' : (a?.id ?? ''),
         amount: '',
         side: 'debit',
       },
@@ -121,7 +119,9 @@ export function TransactionForm({
       version,
       kind,
       date: get('date'),
-      description: get('description'),
+      // Description is optional: fall back to the transaction type so the record still reads well.
+      description:
+        get('description').trim() || (kinds.find((k) => k.value === kind)?.label ?? 'Transaction'),
       payee: get('payee'),
       contact_id: get('contact_id'),
       staff_id: kind === 'staff_payment' && staffSelection !== 'new' ? staffSelection : '',
@@ -392,8 +392,7 @@ export function TransactionForm({
                       name="payee"
                       defaultValue={initial?.payee ?? ''}
                       maxLength={160}
-                      placeholder="Who was this with?"
-                      required={['expense', 'income', 'bill'].includes(kind)}
+                      placeholder="Who was this with? (optional)"
                     />
                   </label>
                   <label>
@@ -413,11 +412,9 @@ export function TransactionForm({
                 Business purpose / description
                 <input
                   name="description"
-                  required
-                  minLength={2}
                   maxLength={500}
                   defaultValue={initial?.description ?? ''}
-                  placeholder="e.g. Supplies for this week’s orders"
+                  placeholder="Optional, e.g. Supplies for this week’s orders"
                 />
               </label>
             </div>
@@ -580,8 +577,15 @@ export function TransactionForm({
                         }
                       >
                         <option value="">Choose an account</option>
-                        {s.accounts
-                          .filter((a) => a.active)
+                        {splitAccounts
+                          .concat(
+                            // Keep a previously saved choice visible so it isn't silently dropped.
+                            s.accounts.filter(
+                              (a) =>
+                                a.id === split.account_id &&
+                                !splitAccounts.some((x) => x.id === a.id),
+                            ),
+                          )
                           .map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.code} · {a.name} ({a.type})
@@ -644,9 +648,13 @@ export function TransactionForm({
                   <Plus size={16} /> Add a split
                 </button>
                 <p className="field-hint">
-                  Choose an expense account for everyday running costs. Equipment used over time may
-                  belong in a capital asset account. Select the account that fits; ask your
-                  accountant if unsure.
+                  {kind === 'contribution'
+                    ? 'Money the owner puts into the business goes to an owner capital account.'
+                    : kind === 'drawing'
+                      ? 'Money the owner takes out for personal use goes to an owner drawings account.'
+                      : ['expense', 'bill', 'refund'].includes(kind)
+                        ? 'Choose an expense account for everyday running costs. Equipment used over time may belong in a capital asset account. Ask your accountant if unsure.'
+                        : 'Only accounts that fit this transaction type are listed.'}
                 </p>
               </>
             )}

@@ -5,6 +5,7 @@ import {
   reverseLines,
   payrollNet,
   prepareTransaction,
+  accountFitsKind,
 } from '@/lib/domain/accounting';
 import { today, dateSchema, monthRange, type TransactionInput } from '@/lib/domain/validation';
 import type { Account } from '@/lib/domain/types';
@@ -84,8 +85,20 @@ describe('exact money and posting domain', () => {
       ),
     ).toThrow('greater');
     expect(() => prepareTransaction({ ...input, kind: 'income' }, accounts, 2)).toThrow(
-      'appropriate',
+      'can’t be used for this transaction type',
     );
+  });
+  it('lists only accounts each transaction type accepts', () => {
+    const equity = { type: 'equity', is_cash: false } as const;
+    const bank = { type: 'asset', is_cash: true } as const;
+    const supplies = { type: 'expense', is_cash: false } as const;
+    expect(accountFitsKind('contribution', equity)).toBe(true);
+    expect(accountFitsKind('contribution', supplies)).toBe(false);
+    expect(accountFitsKind('contribution', bank)).toBe(false);
+    expect(accountFitsKind('expense', supplies)).toBe(true);
+    expect(accountFitsKind('expense', bank)).toBe(false);
+    expect(accountFitsKind('transfer', bank)).toBe(true);
+    expect(accountFitsKind('adjustment', bank)).toBe(true);
   });
   it('rejects unbalanced/negative/double-sided lines and reverses exactly', () => {
     const lines = [
