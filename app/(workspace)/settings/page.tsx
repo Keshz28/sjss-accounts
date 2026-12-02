@@ -4,7 +4,7 @@ import { OrganizationForm } from '@/components/organization-form';
 import { CommandForm } from '@/components/command-form';
 import { chooseOrganization } from '@/lib/server/actions';
 import { today } from '@/lib/domain/validation';
-import { asUser } from '@/lib/server/db';
+import { asUser, asSystem } from '@/lib/server/db';
 import type { Membership, Organization } from '@/lib/domain/types';
 export default async function Settings() {
   const s = await snapshot();
@@ -17,6 +17,17 @@ export default async function Settings() {
       s.org.id,
     ]),
   }));
+  // Show each member's email so the owner can recognise people. Only owners/admins reach
+  // this page, and only emails of this business's own members are read.
+  const emails = new Map(
+    (
+      await asSystem((sql) =>
+        sql<{ id: string; email: string }>('select id, email from auth.users where id = any($1)', [
+          members.map((m) => m.user_id),
+        ]),
+      )
+    ).map((u) => [u.id, u.email]),
+  );
   return (
     <>
       <div className="page-heading">
@@ -91,15 +102,16 @@ export default async function Settings() {
             {s.membership.role === 'owner' ? (
               <>
                 <p className="muted">
-                  Add an existing authenticated user by ID. They must create an account first. No
-                  email is sent.
+                  To add someone: they create an account on the sign-in page and confirm their
+                  email. Then enter their email address here and choose their access. No email is
+                  sent to them.
                 </p>
                 <CommandForm
                   action="member"
                   label="Set member access"
-                  confirmText="Grant or change this user’s business access? Verify their user ID and permissions."
+                  confirmText="Grant or change this person’s business access? Check the email address and permissions."
                   fields={[
-                    { name: 'user_id', label: 'Existing user ID', required: true },
+                    { name: 'user_id', label: 'Their email address (or user ID)', required: true },
                     {
                       name: 'role',
                       label: 'Role',
@@ -125,7 +137,7 @@ export default async function Settings() {
               <table>
                 <thead>
                   <tr>
-                    <th>User ID</th>
+                    <th>Member</th>
                     <th>Role</th>
                     <th>Staff access</th>
                   </tr>
@@ -133,7 +145,11 @@ export default async function Settings() {
                 <tbody>
                   {members?.map((m) => (
                     <tr key={m.id}>
-                      <td className="small wrap">{m.user_id}</td>
+                      <td className="small wrap">
+                        {emails.get(m.user_id) ?? 'Unknown account'}
+                        <br />
+                        <span className="muted">{m.user_id}</span>
+                      </td>
                       <td>{m.role}</td>
                       <td>
                         {['owner', 'admin'].includes(m.role) || m.payroll_access ? 'Yes' : 'No'}
@@ -150,7 +166,13 @@ export default async function Settings() {
                   action="remove_member"
                   label="Revoke access"
                   confirmText="Remove this member from the business? Their audit history and financial records will remain."
-                  fields={[{ name: 'user_id', label: 'User ID to remove', required: true }]}
+                  fields={[
+                    {
+                      name: 'user_id',
+                      label: 'Email address (or user ID) to remove',
+                      required: true,
+                    },
+                  ]}
                 />
               </details>
             )}

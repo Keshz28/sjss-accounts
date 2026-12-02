@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { asUser } from './db';
+import { asUser, asSystem } from './db';
 import { context, snapshot } from './data';
 import {
   organizationSchema,
@@ -211,12 +211,36 @@ const schemas = {
       .max(1000),
   }),
 };
+/**
+ * Lets the owner identify a person by email instead of user ID. Only the owner may look
+ * people up, so nobody else can use this to test whether an email has an account.
+ */
+async function resolveMember(payload: unknown, role: string): Promise<unknown> {
+  if (!payload || typeof payload !== 'object') return payload;
+  const value = String((payload as { user_id?: unknown }).user_id ?? '').trim();
+  if (!value.includes('@')) return { ...payload, user_id: value };
+  if (role !== 'owner') throw new Error('Only the owner can manage access.');
+  const email = z.email('Enter a valid email address or user ID.').parse(value.toLowerCase());
+  const [found] = await asSystem((sql) =>
+    sql<{ id: string }>(
+      'select id from auth.users where email = $1 and email_confirmed_at is not null',
+      [email],
+    ),
+  );
+  if (!found)
+    throw new Error(
+      `No confirmed account uses ${email}. Ask them to create an account at the sign-in page and click the link in their confirmation email first.`,
+    );
+  return { ...payload, user_id: found.id };
+}
 export async function command(action: keyof typeof schemas, payload: unknown): Promise<Result> {
   try {
     if (!Object.hasOwn(schemas, action)) throw new Error('Unknown action.');
-    const p = schemas[action].parse(payload);
     const { user, membership } = await context();
     if (!membership) throw new Error('Create a business first.');
+    if (action === 'member' || action === 'remove_member')
+      payload = await resolveMember(payload, membership.role);
+    const p = schemas[action].parse(payload);
     const data =
       action === 'project' || action === 'project_update'
         ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [

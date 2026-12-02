@@ -420,6 +420,37 @@ test('sign up, confirm email, reset a forgotten password, and reject the old one
   await page.getByLabel('Password', { exact: true }).fill('second-password-5678');
   await page.getByRole('button', { name: 'Sign in securely' }).click();
   await expect(page.getByRole('heading', { name: 'Your business, your books.' })).toBeVisible();
+
+  // A new person sees how to join an existing business instead of making their own.
+  await expect(page.getByRole('heading', { name: 'Ask the owner to add you' })).toBeVisible();
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
+
+  // The owner adds them by email; an unknown email is explained, not silently ignored.
+  page.on('dialog', (dialog) => dialog.accept());
+  await page.context().clearCookies();
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  await page.goto('/settings');
+  const who = page.getByLabel('Their email address (or user ID)');
+  await who.fill('nobody-here@example.test');
+  await page.getByRole('button', { name: 'Set member access' }).click();
+  await expect(page.getByText(/No confirmed account uses nobody-here@example.test/)).toBeVisible();
+  await who.fill(email.toUpperCase());
+  await page.getByRole('combobox', { name: 'Role' }).selectOption('staff');
+  await page.getByRole('button', { name: 'Set member access' }).click();
+  await expect(page.getByRole('cell', { name: new RegExp(email) })).toBeVisible();
+
+  // Next time they sign in, they are inside the owner's business.
+  await page.context().clearCookies();
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill(email);
+  await page.getByLabel('Password', { exact: true }).fill('second-password-5678');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('link', { name: 'Add transaction' }).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Ask the owner to add you' })).toHaveCount(0);
 });
 
 test('protected pages and receipts require a session', async ({ page }) => {

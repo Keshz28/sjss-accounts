@@ -122,7 +122,7 @@ export default async function Transactions({
           </Link>
         </form>
         <div className="table-scroll">
-          <table>
+          <table className="entry-table">
             <thead>
               <tr>
                 <th>Date</th>
@@ -141,15 +141,15 @@ export default async function Transactions({
             <tbody>
               {rows.slice((page - 1) * 20, page * 20).map((t) => (
                 <tr key={t.id}>
-                  <td>{t.date}</td>
-                  <td>
+                  <td className="c-meta">{t.date}</td>
+                  <td className="c-main">
                     <Link className="table-link" href={`/transactions/${t.id}`}>
                       {t.payee || t.description}
                     </Link>
                     {t.payee && <small>{t.description}</small>}
                   </td>
-                  <td>{t.kind.replaceAll('_', ' ')}</td>
-                  <td>
+                  <td className="c-meta">{t.kind.replaceAll('_', ' ')}</td>
+                  <td className="c-meta">
                     {t.project_id ? (
                       <Link className="text-link" href={`/projects/${t.project_id}`}>
                         {projectName(s.projects, t.project_id)}
@@ -158,25 +158,26 @@ export default async function Transactions({
                       'General / business-wide'
                     )}
                   </td>
-                  <td>{t.reference || '—'}</td>
-                  <td>
+                  <td className={`c-meta${t.reference ? '' : ' c-empty'}`}>{t.reference || '—'}</td>
+                  <td className="c-meta">
                     <span className={`badge ${matched(t.id) ? 'reconciled' : t.status}`}>
                       {matched(t.id) ? 'reconciled' : t.status}
                     </span>
                   </td>
-                  <td>
+                  <td className="c-meta">
                     {s.attachments.some((a) => a.transaction_id === t.id) ? (
                       <span aria-label="Receipt attached">
                         <Paperclip size={16} />
+                        <span className="mobile-only"> Receipt</span>
                       </span>
                     ) : (
-                      <span className="muted small">Missing</span>
+                      <span className="muted small">No receipt</span>
                     )}
                   </td>
-                  <td className="align-right tabular">
+                  <td className="align-right tabular c-amount">
                     {money(t.amount, s.org.currency, s.org.precision)}
                   </td>
-                  <td>
+                  <td className="c-meta">
                     {(t.status === 'draft' ||
                       (t.status === 'posted' && s.membership.role !== 'staff')) && (
                       <Link

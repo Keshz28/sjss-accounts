@@ -128,7 +128,7 @@ export default async function ProjectDetail({
           </Link>
         </div>
         <div className="table-scroll">
-          <table>
+          <table className="entry-table">
             <thead>
               <tr>
                 <th>Date</th>
@@ -147,18 +147,18 @@ export default async function ProjectDetail({
                 const files = s.attachments.filter((a) => a.transaction_id === tx.id);
                 return (
                   <tr key={tx.id}>
-                    <td>{tx.date}</td>
-                    <td>
+                    <td className="c-meta">{tx.date}</td>
+                    <td className="c-main">
                       <Link className="table-link" href={`/transactions/${tx.id}`}>
                         {tx.payee || tx.description}
                       </Link>
                     </td>
-                    <td>{tx.kind.replaceAll('_', ' ')}</td>
-                    <td>
+                    <td className="c-meta">{tx.kind.replaceAll('_', ' ')}</td>
+                    <td className="c-meta">
                       <span className={`badge ${tx.status}`}>{tx.status}</span>
                     </td>
-                    <td>{fmt(tx.amount)}</td>
-                    <td>
+                    <td className="c-amount">{fmt(tx.amount)}</td>
+                    <td className={`c-meta${files.length ? '' : ' c-empty'}`}>
                       {files.length
                         ? files.map((a, i) => (
                             <a
@@ -168,12 +168,13 @@ export default async function ProjectDetail({
                               target="_blank"
                               rel="noopener"
                             >
-                              {i ? ' · ' : ''}View{files.length > 1 ? ` ${i + 1}` : ''}
+                              {i ? ' · ' : ''}View<span className="mobile-only"> receipt</span>
+                              {files.length > 1 ? ` ${i + 1}` : ''}
                             </a>
                           ))
                         : '—'}
                     </td>
-                    <td>
+                    <td className="c-meta">
                       {(tx.status === 'draft' || tx.status === 'posted') && (
                         <Link
                           className="text-link"
