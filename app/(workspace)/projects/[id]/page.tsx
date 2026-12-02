@@ -137,6 +137,9 @@ export default async function ProjectDetail({
                 <th>Status</th>
                 <th>Amount</th>
                 <th>Receipt</th>
+                <th>
+                  <span className="sr-only">Edit</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -169,6 +172,17 @@ export default async function ProjectDetail({
                             </a>
                           ))
                         : '—'}
+                    </td>
+                    <td>
+                      {(tx.status === 'draft' || tx.status === 'posted') && (
+                        <Link
+                          className="text-link"
+                          href={`/transactions/${tx.id}?edit=1`}
+                          aria-label={`Edit ${tx.payee || tx.description}`}
+                        >
+                          Edit
+                        </Link>
+                      )}
                     </td>
                   </tr>
                 );

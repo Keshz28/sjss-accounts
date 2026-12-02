@@ -133,6 +133,9 @@ export default async function Transactions({
                 <th>State</th>
                 <th>Receipt</th>
                 <th className="align-right">Amount</th>
+                <th>
+                  <span className="sr-only">Edit</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -172,6 +175,18 @@ export default async function Transactions({
                   </td>
                   <td className="align-right tabular">
                     {money(t.amount, s.org.currency, s.org.precision)}
+                  </td>
+                  <td>
+                    {(t.status === 'draft' ||
+                      (t.status === 'posted' && s.membership.role !== 'staff')) && (
+                      <Link
+                        className="text-link"
+                        href={`/transactions/${t.id}?edit=1`}
+                        aria-label={`Edit ${t.payee || t.description}`}
+                      >
+                        Edit
+                      </Link>
+                    )}
                   </td>
                 </tr>
               ))}

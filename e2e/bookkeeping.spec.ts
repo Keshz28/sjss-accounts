@@ -113,7 +113,7 @@ test('sign in, post expense with receipt, record staff payment, report and expor
   await page.getByRole('textbox', { name: 'Search transactions' }).fill(ref);
   await page.getByRole('button', { name: 'Filter', exact: true }).click();
   await expect(
-    page.getByRole('link', { name: `Smoke supplier ${info.project.name}` }),
+    page.getByRole('link', { name: `Smoke supplier ${info.project.name}`, exact: true }),
   ).toBeVisible();
   await page.goto('/people');
   await page.getByLabel('Staff name', { exact: true }).fill(`Test staff ${ref}`);
@@ -530,4 +530,9 @@ test('edit a posted entry into the right type, keeping its receipt and project',
   const income = page.locator('article').filter({ hasText: 'Income' });
   await expect(income).toContainText('MYR 200.00');
   await expect(page.getByRole('link', { name: 'View' }).first()).toBeVisible();
+  // Each row links straight to its edit form.
+  await page.getByRole('link', { name: `Edit Customer ${suffix}` }).click();
+  await expect(page.getByRole('heading', { name: 'Edit entry' })).toBeVisible();
+  await page.goto('/transactions');
+  await expect(page.getByRole('link', { name: `Edit Customer ${suffix}` })).toBeVisible();
 });
