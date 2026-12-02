@@ -500,7 +500,8 @@ test('edit a posted entry into the right type, keeping its receipt and project',
   // The receipt image is shown on the page and opens in the browser, not as a download.
   const preview = page.getByRole('img', { name: 'Receipt: payment-slip.png' });
   await expect(preview).toBeVisible();
-  expect(await preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  // Lazy-loaded: wait until the browser has actually decoded the image.
+  await expect.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
   const view = await page.request.get((await preview.getAttribute('src')) ?? '');
   expect(view.headers()['content-disposition']).toMatch(/^inline/);
   expect(view.headers()['content-type']).toBe('image/png');
