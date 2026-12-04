@@ -52,6 +52,17 @@ export interface Project {
   status: 'active' | 'archived';
   created_at: string;
 }
+/** A price agreed with the customer: the first quote, or one for work added later. */
+export interface Quotation {
+  id: string;
+  org_id: string;
+  project_id: string;
+  date: string;
+  reference: string;
+  description: string;
+  amount: string;
+  created_at: string;
+}
 export type Kind =
   | 'expense'
   | 'income'
@@ -188,6 +199,7 @@ export interface Snapshot {
   contacts: Contact[];
   staff: Staff[];
   projects: Project[];
+  quotations: Quotation[];
   transactions: Transaction[];
   splits: Split[];
   payroll: Payroll[];

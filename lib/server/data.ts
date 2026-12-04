@@ -61,5 +61,6 @@ export const snapshot = cache(async (): Promise<Snapshot> => {
   if (!result?.org || !result.membership)
     throw new Error('Business access is no longer available.');
   result.projects ??= [];
+  result.quotations ??= [];
   return result;
 });

@@ -2029,3 +2029,62 @@ td small {
 .table-scroll {
   max-width: 100%;
 }
+
+/* Quoted price & customer balance (project page) */
+#quotations .metrics {
+  margin: 18px 0 22px;
+}
+.quote-table td,
+.quote-table th {
+  vertical-align: top;
+}
+.quote-table thead th:nth-child(3),
+.quote-table td:nth-child(3),
+.quote-table tfoot th:nth-child(2) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.quote-table tfoot th {
+  padding-top: 8px;
+}
+.quote-table tfoot tr:first-child th {
+  border-top: 2px solid var(--line);
+  padding-top: 10px;
+}
+.quote-table tfoot .quote-paid th {
+  font-weight: 500;
+  color: var(--muted);
+}
+.quote-table tfoot .quote-balance th {
+  border-top: 1px solid var(--line);
+  font-size: 1.05em;
+  color: #2e5e47;
+}
+.quote-edit > summary {
+  padding: 0;
+  font-weight: 500;
+}
+.quote-edit[open] {
+  min-width: min(320px, 80vw);
+}
+.quote-edit .form-boundary + .form-boundary {
+  margin-top: 14px;
+}
+.danger-form button {
+  background: #a94f42;
+  border-color: #a94f42;
+}
+.add-quote {
+  margin-top: 18px;
+}
+.add-quote > summary {
+  display: inline-flex;
+  list-style: none;
+}
+.add-quote > summary::-webkit-details-marker {
+  display: none;
+}
+.project-card .balance-due {
+  font-weight: 600;
+}

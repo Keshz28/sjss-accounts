@@ -6,6 +6,7 @@ import { CommandForm } from '@/components/command-form';
 import { totals } from '@/lib/domain/reports';
 import { money } from '@/lib/domain/money';
 import { projectRange } from '@/lib/server/project-range';
+import { quotationSummary } from '@/lib/domain/projects';
 export default async function Projects({
   searchParams,
 }: {
@@ -83,6 +84,7 @@ export default async function Projects({
       <div className="project-grid project-list">
         {cards.map((project) => {
           const t = totals(s, { ...range, project: project.id });
+          const quote = project.id === 'general' ? null : quotationSummary(s, project.id);
           const params = new URLSearchParams({
             project: project.id,
             from: range.from,
@@ -103,6 +105,18 @@ export default async function Projects({
                 <dd>{fmt(t.expenses)}</dd>
                 <dt>Net result</dt>
                 <dd>{fmt(t.net)}</dd>
+                {quote && quote.quotations.length > 0 && (
+                  <>
+                    <dt>Total quoted</dt>
+                    <dd>{fmt(quote.quoted)}</dd>
+                    <dt className="balance-due">
+                      {quote.balance < 0n ? 'Overpaid by' : 'Balance to collect'}
+                    </dt>
+                    <dd className="balance-due">
+                      {fmt(quote.balance < 0n ? -quote.balance : quote.balance)}
+                    </dd>
+                  </>
+                )}
               </dl>
               <div className="project-tools">
                 {project.id !== 'general' && (
@@ -134,6 +148,13 @@ export default async function Projects({
           label="Create project"
           fields={[
             { name: 'name', label: 'Project name', required: true, maxLength: 160 },
+            {
+              name: 'quoted_amount',
+              label: 'Quoted price (optional)',
+              inputMode: 'decimal',
+              hint: `${s.org.currency}. You can add quotations for extra work later on the project page.`,
+            },
+            { name: 'quote_date', label: 'Quotation date (optional)', type: 'date' },
             {
               name: 'description',
               label: 'Project description',

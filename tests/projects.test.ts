@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { fixture } from './fixtures';
 import { totals, makeReport, chartData, csv } from '@/lib/domain/reports';
-import { selectedProject } from '@/lib/domain/projects';
+import { selectedProject, quotationSummary } from '@/lib/domain/projects';
 const a = '00000000-0000-4000-8000-000000000010',
   b = '00000000-0000-4000-8000-000000000020';
 function projectsFixture() {
@@ -180,4 +180,66 @@ it('attributes shared bank statement lines to a project only through matching le
     ),
   ).toBe(false);
   expect(report.note).toContain('Only matched statement lines');
+});
+
+describe('quoted price and customer balance', () => {
+  function quoted(...amounts: string[]) {
+    const s = projectsFixture();
+    s.quotations = amounts.map((amount, i) => ({
+      id: `q${i}`,
+      org_id: s.org.id,
+      project_id: a,
+      date: '2026-10-01',
+      reference: '',
+      description: '',
+      amount,
+      created_at: '',
+    }));
+    return s;
+  }
+  it('adds every quotation together and deducts what the customer paid', () => {
+    // Project A has one posted customer payment of 1,000.00 (100000 minor units).
+    const s = quoted('500000', '150000', '25050');
+    const q = quotationSummary(s, a);
+    expect(q.quoted).toBe(675050n);
+    expect(q.paid).toBe(100000n);
+    expect(q.balance).toBe(575050n);
+    // Quotations for other projects never mix in.
+    expect(quotationSummary(s, b)).toMatchObject({ quoted: 0n, paid: 0n, balance: 0n });
+  });
+  it('ignores expenses and reversed payments, and counts customer refunds against the payment', () => {
+    const s = quoted('500000');
+    const entry = s.entries.find((e) => e.transaction_id === 'income')!;
+    // A reversal of the payment (as happens when an entry is edited) cancels it out.
+    s.entries.push({ ...entry, id: 'rev', reversal_of: entry.id });
+    for (const l of s.lines.filter((l) => l.entry_id === entry.id))
+      s.lines.push({ ...l, id: `rev-${l.id}`, entry_id: 'rev', debit: l.credit, credit: l.debit });
+    expect(quotationSummary(s, a)).toMatchObject({ paid: 0n, balance: 500000n });
+    // A partial customer refund (credit note) reduces what was paid.
+    const t = quoted('500000');
+    const e = t.entries.find((x) => x.transaction_id === 'income')!;
+    t.entries.push({ ...e, id: 'cn' });
+    t.lines.push(
+      {
+        ...t.lines[0],
+        id: 'cn-1',
+        entry_id: 'cn',
+        account_id: 'sales',
+        debit: '20000',
+        credit: '0',
+      },
+      {
+        ...t.lines[0],
+        id: 'cn-2',
+        entry_id: 'cn',
+        account_id: 'cash',
+        debit: '0',
+        credit: '20000',
+      },
+    );
+    expect(quotationSummary(t, a)).toMatchObject({ paid: 80000n, balance: 420000n });
+  });
+  it('shows an overpayment as a negative balance', () => {
+    expect(quotationSummary(quoted('60000'), a).balance).toBe(-40000n);
+  });
 });

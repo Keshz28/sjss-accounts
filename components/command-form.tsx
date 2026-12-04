@@ -12,24 +12,28 @@ export type Field = {
   defaultValue?: string;
   hint?: string;
   maxLength?: number;
+  inputMode?: 'decimal' | 'text';
+  placeholder?: string;
 };
 export function CommandForm({
   action,
   fields,
   label,
   confirmText,
+  className,
 }: {
   action: Parameters<typeof command>[0];
   fields: Field[];
   label: string;
   confirmText?: string;
+  className?: string;
 }) {
   const hydrated = useHydrated();
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState('');
   const router = useRouter();
   return (
-    <fieldset className="form-boundary" disabled={!hydrated}>
+    <fieldset className={`form-boundary${className ? ` ${className}` : ''}`} disabled={!hydrated}>
       <form
         method="post"
         className="stack"
@@ -81,6 +85,8 @@ export function CommandForm({
                     required={f.required}
                     defaultValue={f.defaultValue}
                     maxLength={f.maxLength}
+                    inputMode={f.inputMode}
+                    placeholder={f.placeholder}
                   />
                 )}{' '}
                 {f.hint && <small>{f.hint}</small>}

@@ -704,3 +704,132 @@ describe('item names on a multi-item receipt', () => {
     ).rejects.toThrow('160');
   });
 });
+
+describe('project quotations', () => {
+  async function quote(action: string, payload: unknown, tenant = org) {
+    return (
+      await db.query<{ result: Record<string, unknown> }>(
+        'select public.quotation_command($1,$2,$3::jsonb) result',
+        [tenant, action, JSON.stringify(payload)],
+      )
+    ).rows[0].result;
+  }
+  async function quotationsFor(project: string) {
+    return (
+      await db.query<{ description: string; amount: string; reference: string }>(
+        'select description, amount::text, reference from public.project_quotations where project_id=$1 order by created_at',
+        [project],
+      )
+    ).rows;
+  }
+  it('adds the first quote and extra-work quotes, then edits and removes them with an audit trail', async () => {
+    await user(alice);
+    const project = String(
+      (await projectRpc('create', { name: 'Quoted job', description: '' })).id,
+    );
+    const first = await quote('add', {
+      project_id: project,
+      date: '2026-11-01',
+      amount: '5000000',
+      reference: 'Q-001',
+      description: '',
+    });
+    await quote('add', {
+      project_id: project,
+      date: '2026-11-20',
+      amount: '750000',
+      description: '',
+    });
+    await quote('add', {
+      project_id: project,
+      date: '2026-11-25',
+      amount: '120050',
+      description: 'Extra wiring',
+    });
+    expect(await quotationsFor(project)).toEqual([
+      { description: 'Original quotation', amount: '5000000', reference: 'Q-001' },
+      { description: 'Additional work', amount: '750000', reference: '' },
+      { description: 'Extra wiring', amount: '120050', reference: '' },
+    ]);
+    await quote('update', {
+      id: first.id,
+      date: '2026-11-02',
+      amount: '5200000',
+      reference: 'Q-001a',
+      description: 'Original quotation (revised)',
+    });
+    const extra = (await quotationsFor(project))[2];
+    expect(extra.amount).toBe('120050');
+    const ids = (
+      await db.query<{ id: string }>(
+        'select id from public.project_quotations where project_id=$1 order by created_at',
+        [project],
+      )
+    ).rows.map((r) => r.id);
+    await quote('delete', { id: ids[2] });
+    const total = await db.query<{ total: string }>(
+      'select sum(amount)::text total from public.project_quotations where project_id=$1',
+      [project],
+    );
+    expect(total.rows[0].total).toBe('5950000');
+    const audit = await db.query<{ action: string }>(
+      "select action from public.audit_events where action like 'quotation.%' and record_id = any($1::uuid[]) order by created_at",
+      [ids],
+    );
+    // Rows written in the same instant share a timestamp, so compare as a sorted list.
+    expect(audit.rows.map((r) => r.action).sort()).toEqual([
+      'quotation.added',
+      'quotation.added',
+      'quotation.added',
+      'quotation.deleted',
+      'quotation.updated',
+    ]);
+    const s = (
+      await db.query<{ s: { quotations: { project_id: string }[] } }>(
+        'select public.business_snapshot($1) s',
+        [org],
+      )
+    ).rows[0].s;
+    expect(s.quotations.filter((q) => q.project_id === project)).toHaveLength(2);
+  });
+  it('rejects zero or negative amounts, archived projects, other businesses and staff', async () => {
+    await user(alice);
+    const project = String((await projectRpc('create', { name: 'Rule job', description: '' })).id);
+    for (const amount of ['0', '-100'])
+      await expect(
+        quote('add', { project_id: project, date: '2026-11-01', amount }),
+      ).rejects.toThrow('greater than zero');
+    const saved = await quote('add', { project_id: project, date: '2026-11-01', amount: '1000' });
+    // Another business can neither add to nor change this business's quotations.
+    await user(bob);
+    await expect(
+      quote('add', { project_id: project, date: '2026-11-01', amount: '1000' }, other),
+    ).rejects.toThrow('active project');
+    await expect(quote('delete', { id: saved.id }, other)).rejects.toThrow('not found');
+    // Bob is staff in this business: no quotation access, and none in his snapshot.
+    await expect(
+      quote('add', { project_id: project, date: '2026-11-01', amount: '1000' }),
+    ).rejects.toThrow('Bookkeeper');
+    expect(
+      (
+        await db.query<{ s: { quotations: unknown[] } }>('select public.business_snapshot($1) s', [
+          org,
+        ])
+      ).rows[0].s.quotations,
+    ).toEqual([]);
+    await expect(db.query('delete from public.project_quotations')).rejects.toThrow(
+      'permission denied',
+    );
+    await user(alice);
+    await projectRpc('update', {
+      id: project,
+      name: 'Rule job',
+      description: '',
+      status: 'archived',
+    });
+    await expect(
+      quote('add', { project_id: project, date: '2026-11-01', amount: '1000' }),
+    ).rejects.toThrow('Reopen an archived project');
+    await expect(quote('delete', { id: saved.id })).rejects.toThrow('Reopen an archived project');
+  });
+});

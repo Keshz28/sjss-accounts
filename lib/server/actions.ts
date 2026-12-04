@@ -12,6 +12,8 @@ import {
   projectSchema,
 } from '@/lib/domain/validation';
 import { prepareTransaction } from '@/lib/domain/accounting';
+import { minor } from '@/lib/domain/money';
+import { today } from '@/lib/domain/validation';
 import type { TransactionInput } from '@/lib/domain/validation';
 import type { Json } from '@/lib/domain/types';
 export type Result = { ok: boolean; message: string; data?: Json };
@@ -162,8 +164,23 @@ export async function saveDraft(raw: TransactionInput): Promise<Result> {
     return failure(e);
   }
 }
+const quotationFields = {
+  date: dateSchema,
+  reference: z.string().trim().max(100, 'Keep the quote number to 100 characters.').default(''),
+  description: z.string().trim().max(300, 'Keep the description to 300 characters.').default(''),
+  amount: z.string().trim().min(1, 'Enter the quoted amount.'),
+};
 const schemas = {
-  project: projectSchema,
+  project: projectSchema.extend({
+    quoted_amount: z.string().trim().optional().default(''),
+    quote_date: z
+      .union([dateSchema, z.literal('')])
+      .optional()
+      .default(''),
+  }),
+  quotation: z.object({ project_id: z.uuid(), ...quotationFields }),
+  quotation_update: z.object({ id: z.uuid(), ...quotationFields }),
+  quotation_delete: z.object({ id: z.uuid() }),
   project_update: projectSchema.extend({ id: z.uuid(), status: z.enum(['active', 'archived']) }),
   post: z.object({ id: z.uuid(), version: z.number().int().positive() }),
   reverse: z.object({ id: z.uuid(), date: dateSchema, reason: z.string().trim().min(3).max(500) }),
@@ -233,6 +250,43 @@ async function resolveMember(payload: unknown, role: string): Promise<unknown> {
     );
   return { ...payload, user_id: found.id };
 }
+/** Turns the typed amount (e.g. "20,000.50") into minor units using the business currency. */
+async function quotationPayload(p: Record<string, unknown>) {
+  if (typeof p.amount !== 'string') return p;
+  const s = await snapshot();
+  const amount = minor(p.amount.replaceAll(',', ''), s.org.precision);
+  if (amount <= 0n) throw new Error('Enter a quoted amount greater than zero.');
+  return { ...p, amount: amount.toString() };
+}
+/** Creates a project and, if a price was entered, its first quotation, all or nothing. */
+async function createProject(
+  userId: string,
+  org: string,
+  p: z.infer<(typeof schemas)['project']>,
+): Promise<Json> {
+  const { quoted_amount, quote_date, ...project } = p;
+  const quote = quoted_amount
+    ? await quotationPayload({
+        amount: quoted_amount,
+        date: quote_date || today((await snapshot()).org.timezone),
+        reference: '',
+        description: 'Original quotation',
+      })
+    : null;
+  return asUser(userId, async (sql) => {
+    const [{ result }] = await sql<{ result: { id: string } }>(
+      'select public.project_command($1, $2, $3::jsonb) as result',
+      [org, 'create', JSON.stringify({ ...project, id: crypto.randomUUID() })],
+    );
+    if (quote)
+      await sql('select public.quotation_command($1, $2, $3::jsonb)', [
+        org,
+        'add',
+        JSON.stringify({ ...quote, project_id: result.id }),
+      ]);
+    return result;
+  });
+}
 export async function command(action: keyof typeof schemas, payload: unknown): Promise<Result> {
   try {
     if (!Object.hasOwn(schemas, action)) throw new Error('Unknown action.');
@@ -242,22 +296,30 @@ export async function command(action: keyof typeof schemas, payload: unknown): P
       payload = await resolveMember(payload, membership.role);
     const p = schemas[action].parse(payload);
     const data =
-      action === 'project' || action === 'project_update'
-        ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [
-            membership.org_id,
-            action === 'project' ? 'create' : 'update',
-            JSON.stringify({ ...p, ...(action === 'project' ? { id: crypto.randomUUID() } : {}) }),
-          ])
-        : action === 'staff'
-          ? await rpc(user.id, 'public.create_staff_member($1, $2::jsonb)', [
+      action === 'project'
+        ? await createProject(user.id, membership.org_id, schemas.project.parse(payload))
+        : action === 'quotation' || action === 'quotation_update' || action === 'quotation_delete'
+          ? await rpc(user.id, 'public.quotation_command($1, $2, $3::jsonb)', [
               membership.org_id,
-              JSON.stringify({ ...p, id: crypto.randomUUID() }),
+              action === 'quotation' ? 'add' : action === 'quotation_update' ? 'update' : 'delete',
+              JSON.stringify(await quotationPayload(p as Record<string, unknown>)),
             ])
-          : await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
-              membership.org_id,
-              action,
-              JSON.stringify(p),
-            ]);
+          : action === 'project_update'
+            ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [
+                membership.org_id,
+                'update',
+                JSON.stringify(p),
+              ])
+            : action === 'staff'
+              ? await rpc(user.id, 'public.create_staff_member($1, $2::jsonb)', [
+                  membership.org_id,
+                  JSON.stringify({ ...p, id: crypto.randomUUID() }),
+                ])
+              : await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
+                  membership.org_id,
+                  action,
+                  JSON.stringify(p),
+                ]);
     revalidatePath('/', 'layout');
     return {
       ok: true,

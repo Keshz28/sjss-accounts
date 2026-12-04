@@ -568,3 +568,84 @@ test('edit a posted entry into the right type, keeping its receipt and project',
   await page.goto('/transactions');
   await expect(page.getByRole('link', { name: `Edit Customer ${suffix}` })).toBeVisible();
 });
+
+test('quoted price plus extra-work quotes, less customer payments, gives the balance to collect', async ({
+  page,
+}, info) => {
+  test.skip(real, 'Uses disposable project data.');
+  page.on('dialog', (dialog) => dialog.accept());
+  const name = `Quoted job ${info.project.name}-${Date.now()}`;
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  const metric = (label: string) =>
+    page.locator('#quotations article.metric').filter({ hasText: label }).locator('strong');
+
+  // The first quotation is entered with the project.
+  await page.goto('/projects');
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByLabel('Quoted price (optional)').fill('20,000');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page
+    .locator('article.project-card')
+    .filter({ hasText: name })
+    .getByRole('link', { name: 'Open project' })
+    .click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  await expect(metric('Total quoted')).toHaveText('MYR 20,000.00');
+  await expect(metric('Balance to collect')).toHaveText('MYR 20,000.00');
+  await expect(page.getByRole('cell', { name: 'Original quotation' })).toBeVisible();
+
+  // Extra work is quoted later and adds to the total.
+  await page.getByText('Add quotation for extra work').click();
+  await page.locator('details.add-quote').getByLabel('Quoted amount').fill('3500.50');
+  await page.getByLabel('What it covers (optional)').fill('Extra wiring');
+  await page.getByLabel('Quote number (optional)').fill('Q-002');
+  await page.getByRole('button', { name: 'Add quotation' }).click();
+  await expect(metric('Total quoted')).toHaveText('MYR 23,500.50');
+  await expect(page.getByRole('cell', { name: /Extra wiring/ })).toBeVisible();
+
+  // The customer pays part of it.
+  const projectUrl = page.url();
+  const id = projectUrl.split('/').at(-1)!.split('?')[0];
+  await page.goto(`/transactions/new?project=${id}`);
+  await page.getByLabel('Transaction type').selectOption('income');
+  await page.getByLabel('Payee / customer', { exact: true }).fill('Customer');
+  await page
+    .getByRole('combobox', { name: 'Account 1', exact: true })
+    .selectOption({ label: '4000 · Sales and services (income)' });
+  await page.getByLabel('Amount 1', { exact: true }).fill('20000.00');
+  await page.getByRole('button', { name: 'Save & post' }).click();
+  await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  await page.goto(projectUrl);
+  await expect(metric('Paid by customer')).toHaveText('MYR 20,000.00');
+  await expect(metric('Balance to collect')).toHaveText('MYR 3,500.50');
+  // The quotation table ends with the total, what was paid, and what remains.
+  const foot = page.locator('.quote-table tfoot');
+  await expect(foot.getByRole('row').nth(0)).toContainText('MYR 23,500.50');
+  await expect(foot.getByRole('row').nth(1)).toContainText('− MYR 20,000.00');
+  await expect(foot.getByRole('row').nth(2)).toContainText('Remaining to be paid');
+  await expect(foot.getByRole('row').nth(2)).toContainText('MYR 3,500.50');
+
+  // A quotation can be corrected, and the balance follows.
+  const row = page.getByRole('row').filter({ hasText: 'Extra wiring' });
+  await row.getByText('Change').click();
+  await row.getByLabel('Quoted amount').fill('4000');
+  await row.getByRole('button', { name: 'Save quotation' }).click();
+  await expect(metric('Balance to collect')).toHaveText('MYR 4,000.00');
+  await page.goto('/projects');
+  await expect(page.locator('article.project-card').filter({ hasText: name })).toContainText(
+    'MYR 4,000.00',
+  );
+
+  // Removing it brings the total back to the first quote; the customer has now paid in full.
+  await page.goto(projectUrl);
+  const again = page.getByRole('row').filter({ hasText: 'Extra wiring' });
+  await again.getByText('Change').click();
+  await again.getByRole('button', { name: 'Remove this quotation' }).click();
+  await expect(metric('Total quoted')).toHaveText('MYR 20,000.00');
+  await expect(metric('Balance to collect')).toHaveText('MYR 0.00');
+  await expect(page.getByText('Fully paid')).toBeVisible();
+});

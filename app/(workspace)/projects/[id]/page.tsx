@@ -5,6 +5,9 @@ import { projectRange } from '@/lib/server/project-range';
 import { totals, ledger } from '@/lib/domain/reports';
 import { sum, money } from '@/lib/domain/money';
 import { CommandForm } from '@/components/command-form';
+import { quotationSummary } from '@/lib/domain/projects';
+import { decimal } from '@/lib/domain/money';
+import { today } from '@/lib/domain/validation';
 export default async function ProjectDetail({
   params,
   searchParams,
@@ -48,6 +51,9 @@ export default async function ProjectDetail({
     (tx) => tx.project_id === id && tx.date >= range.from && tx.date <= range.to,
   );
   const query = new URLSearchParams({ project: id, from: range.from, to: range.to });
+  const quote = quotationSummary(s, id);
+  const editable = selected.status === 'active';
+  const amountHint = `${s.org.currency}, e.g. 25000 or 25000.50`;
   return (
     <>
       <div className="page-heading">
@@ -67,6 +73,192 @@ export default async function ProjectDetail({
           )}
         </div>
       </div>
+      <section className="card project-list" id="quotations">
+        <div className="card-heading">
+          <div>
+            <h2>Quoted price &amp; customer balance</h2>
+            <p>
+              Total of every quotation for this project, less what the customer has paid so far (all
+              income recorded on this project, whatever the dates above).
+            </p>
+          </div>
+        </div>
+        <div className="metrics three">
+          <article className="metric">
+            <span>Total quoted</span>
+            <strong>{fmt(quote.quoted)}</strong>
+            <small>
+              {quote.quotations.length} quotation{quote.quotations.length === 1 ? '' : 's'}
+            </small>
+          </article>
+          <article className="metric">
+            <span>Paid by customer</span>
+            <strong>{fmt(quote.paid)}</strong>
+            <small>Recorded on this project, to date</small>
+          </article>
+          <article className="metric dark">
+            <span>{quote.balance < 0n ? 'Overpaid by' : 'Balance to collect'}</span>
+            <strong>{fmt(quote.balance < 0n ? -quote.balance : quote.balance)}</strong>
+            <small>
+              {!quote.quotations.length
+                ? 'Add the quoted price below'
+                : quote.balance === 0n
+                  ? 'Fully paid'
+                  : quote.balance < 0n
+                    ? 'Customer paid more than quoted'
+                    : 'Still to be paid by the customer'}
+            </small>
+          </article>
+        </div>
+        {quote.quotations.length > 0 && (
+          <div className="table-scroll">
+            <table className="quote-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Quotation</th>
+                  <th>Amount</th>
+                  {editable && (
+                    <th>
+                      <span className="sr-only">Change</span>
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {quote.quotations.map((q) => (
+                  <tr key={q.id}>
+                    <td>{q.date}</td>
+                    <td className="wrap">
+                      {q.description || 'Quotation'}
+                      {q.reference && <small className="muted"> · {q.reference}</small>}
+                    </td>
+                    <td>{fmt(q.amount)}</td>
+                    {editable && (
+                      <td>
+                        <details className="quote-edit">
+                          <summary className="text-link">Change</summary>
+                          <CommandForm
+                            action="quotation_update"
+                            label="Save quotation"
+                            fields={[
+                              {
+                                name: 'id',
+                                label: 'Quotation',
+                                type: 'hidden',
+                                defaultValue: q.id,
+                              },
+                              {
+                                name: 'date',
+                                label: 'Date',
+                                type: 'date',
+                                required: true,
+                                defaultValue: q.date,
+                              },
+                              {
+                                name: 'amount',
+                                label: 'Quoted amount',
+                                required: true,
+                                inputMode: 'decimal',
+                                defaultValue: decimal(q.amount, s.org.precision),
+                                hint: amountHint,
+                              },
+                              {
+                                name: 'description',
+                                label: 'What it covers',
+                                maxLength: 300,
+                                defaultValue: q.description,
+                              },
+                              {
+                                name: 'reference',
+                                label: 'Quote number',
+                                maxLength: 100,
+                                defaultValue: q.reference,
+                              },
+                            ]}
+                          />
+                          <CommandForm
+                            action="quotation_delete"
+                            label="Remove this quotation"
+                            className="danger-form"
+                            confirmText={`Remove the ${fmt(q.amount)} quotation dated ${q.date}? The total quoted will go down by this amount.`}
+                            fields={[
+                              {
+                                name: 'id',
+                                label: 'Quotation',
+                                type: 'hidden',
+                                defaultValue: q.id,
+                              },
+                            ]}
+                          />
+                        </details>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th colSpan={2}>Total quoted</th>
+                  <th>{fmt(quote.quoted)}</th>
+                  {editable && <th />}
+                </tr>
+                <tr className="quote-paid">
+                  <th colSpan={2}>Less: paid by customer</th>
+                  <th>− {fmt(quote.paid)}</th>
+                  {editable && <th />}
+                </tr>
+                <tr className="quote-balance">
+                  <th colSpan={2}>
+                    {quote.balance < 0n ? 'Overpaid by customer' : 'Remaining to be paid'}
+                  </th>
+                  <th>{fmt(quote.balance < 0n ? -quote.balance : quote.balance)}</th>
+                  {editable && <th />}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+        {editable ? (
+          <details className="add-quote" open={!quote.quotations.length}>
+            <summary className="button secondary">
+              {quote.quotations.length ? 'Add quotation for extra work' : 'Add the quoted price'}
+            </summary>
+            <CommandForm
+              action="quotation"
+              label="Add quotation"
+              fields={[
+                { name: 'project_id', label: 'Project', type: 'hidden', defaultValue: id },
+                {
+                  name: 'date',
+                  label: 'Date',
+                  type: 'date',
+                  required: true,
+                  defaultValue: today(s.org.timezone),
+                },
+                {
+                  name: 'amount',
+                  label: 'Quoted amount',
+                  required: true,
+                  inputMode: 'decimal',
+                  hint: amountHint,
+                },
+                {
+                  name: 'description',
+                  label: 'What it covers (optional)',
+                  maxLength: 300,
+                  placeholder: quote.quotations.length
+                    ? 'e.g. Extra wiring, 2nd floor'
+                    : 'Original quotation',
+                },
+                { name: 'reference', label: 'Quote number (optional)', maxLength: 100 },
+              ]}
+            />
+          </details>
+        ) : (
+          <p className="small muted">Reopen this project to add or change quotations.</p>
+        )}
+      </section>
       <section className="card">
         <form className="project-filters">
           <label>
