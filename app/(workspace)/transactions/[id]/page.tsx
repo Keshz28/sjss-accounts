@@ -6,6 +6,7 @@ import { snapshot, context } from '@/lib/server/data';
 import { asUser } from '@/lib/server/db';
 import { TransactionForm } from '@/components/transaction-form';
 import { TransactionActions } from '@/components/transaction-actions';
+import { DeleteEntry } from '@/components/delete-entry';
 import { money } from '@/lib/domain/money';
 import { today } from '@/lib/domain/validation';
 export default async function Detail({
@@ -17,17 +18,24 @@ export default async function Detail({
 }) {
   const s = await snapshot();
   const id = (await params).id;
-  const t = s.transactions.find((t) => t.id === id);
+  const t =
+    s.transactions.find((t) => t.id === id) ?? s.deleted?.transactions.find((t) => t.id === id);
   if (!t) notFound();
+  const deleted = Boolean(t.deleted_at);
+  const canDelete =
+    !deleted &&
+    ((t.status === 'draft' &&
+      (s.membership.role !== 'staff' || t.created_by === s.membership.user_id)) ||
+      (t.status === 'posted' && s.membership.role !== 'staff'));
   const editing = Boolean((await searchParams).edit);
-  if (t.status === 'draft' && editing)
+  if (t.status === 'draft' && editing && !deleted)
     return (
       <>
         <h1>Edit draft</h1>
         <TransactionForm s={transactionFormData(s, id)} initial={t} />
       </>
     );
-  if (t.status === 'posted' && editing && s.membership.role !== 'staff')
+  if (t.status === 'posted' && editing && !deleted && s.membership.role !== 'staff')
     return (
       <>
         <div className="page-heading">
@@ -50,7 +58,7 @@ export default async function Detail({
   // An edited entry's reversal reason names its corrected replacement. Audit history is
   // visible to owners/admins only; for others the link is simply not shown.
   let replacement: string | undefined;
-  if (t.status === 'reversed') {
+  if (t.status === 'reversed' && !deleted) {
     const { user } = await context();
     const [row] = await asUser(user.id, (sql) =>
       sql<{ reason: string }>(
@@ -62,7 +70,10 @@ export default async function Detail({
     ).catch(() => []);
     replacement = row?.reason?.match(/replaced by corrected entry ([0-9a-f-]{36})/)?.[1];
   }
-  const entries = s.entries.filter((e) => e.transaction_id === id);
+  const entries = (deleted ? (s.deleted?.entries ?? []) : s.entries).filter(
+    (e) => e.transaction_id === id,
+  );
+  const journalLines = deleted ? (s.deleted?.lines ?? []) : s.lines;
   const p = s.payroll.find((p) => p.transaction_id === id);
   const items = s.splits
     .filter((x) => x.transaction_id === id)
@@ -79,8 +90,19 @@ export default async function Detail({
             {t.date} · {t.kind.replaceAll('_', ' ')} · {t.reference || 'No reference'}
           </p>
         </div>
-        <span className={`badge ${t.status}`}>{t.status}</span>
+        <span className={`badge ${deleted ? 'reversed' : t.status}`}>
+          {deleted ? 'deleted' : t.status}
+        </span>
       </div>
+      {deleted && (
+        <p className="notice" role="status">
+          This entry was deleted on {t.deleted_at!.slice(0, 10)}
+          {t.deleted_reason ? ` (${t.deleted_reason})` : ''}. It no longer counts in any total,
+          report or project.
+          {entries.length > 0 &&
+            ' It had been posted, so it was cancelled by an opposite journal on its own date, shown below.'}
+        </p>
+      )}
       <div className="detail-grid">
         <div className="stack">
           <section className="card">
@@ -116,12 +138,12 @@ export default async function Detail({
               <dt>Source ID</dt>
               <dd className="small wrap">{t.id}</dd>
             </dl>
-            {t.status === 'draft' && (
+            {t.status === 'draft' && !deleted && (
               <Link href={`?edit=1`} className="button secondary">
                 Edit draft
               </Link>
             )}
-            {t.status === 'posted' && s.membership.role !== 'staff' && (
+            {t.status === 'posted' && !deleted && s.membership.role !== 'staff' && (
               <Link href={`?edit=1`} className="button secondary">
                 Edit entry
               </Link>
@@ -203,7 +225,7 @@ export default async function Detail({
                         </tr>
                       </thead>
                       <tbody>
-                        {s.lines
+                        {journalLines
                           .filter((l) => l.entry_id === e.id)
                           .map((l) => (
                             <tr key={l.id}>
@@ -261,13 +283,25 @@ export default async function Detail({
             {!s.attachments.some((a) => a.transaction_id === id) && (
               <p className="notice">No receipt attached yet.</p>
             )}
-            <TransactionActions
-              id={id}
-              version={t.version}
-              status={t.status}
-              date={today(s.org.timezone)}
-              canPost={s.membership.role !== 'staff'}
-            />
+            {!deleted && (
+              <TransactionActions
+                id={id}
+                version={t.version}
+                status={t.status}
+                date={today(s.org.timezone)}
+                canPost={s.membership.role !== 'staff'}
+              />
+            )}
+            {canDelete && (
+              <DeleteEntry
+                id={id}
+                name={t.payee || t.description}
+                amount={fmt(t.amount)}
+                posted={t.status === 'posted'}
+                withReason
+                after={t.project_id ? `/projects/${t.project_id}` : '/transactions'}
+              />
+            )}
           </section>
         </aside>
       </div>

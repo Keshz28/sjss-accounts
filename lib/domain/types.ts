@@ -101,6 +101,9 @@ export interface Transaction {
   version: number;
   related_id: string | null;
   due_date: string | null;
+  /** Set when the entry was deleted. Deleted entries are kept apart; see removeDeleted. */
+  deleted_at?: string | null;
+  deleted_reason?: string;
 }
 export interface Split {
   id: string;
@@ -210,6 +213,8 @@ export interface Snapshot {
   reconciliations: Reconciliation[];
   periods: Period[];
   audit: Audit[];
+  /** Deleted entries with their (cancelled-out) journals, for their own page and the audit view. */
+  deleted?: { transactions: Transaction[]; entries: JournalEntry[]; lines: JournalLine[] };
 }
 
 /** Any JSON value returned by a database command. */

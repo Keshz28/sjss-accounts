@@ -833,3 +833,112 @@ describe('project quotations', () => {
     await expect(quote('delete', { id: saved.id })).rejects.toThrow('Reopen an archived project');
   });
 });
+
+describe('deleting entries', () => {
+  async function del(id: unknown, reason = '', tenant = org) {
+    return (
+      await db.query<{ result: Record<string, unknown> }>(
+        'select public.delete_transaction($1,$2::jsonb) result',
+        [tenant, JSON.stringify({ id, reason })],
+      )
+    ).rows[0].result;
+  }
+  async function balances() {
+    return (
+      await db.query<{ code: string; net: string }>(
+        `select a.code, coalesce(sum(l.debit - l.credit), 0)::text net
+           from public.accounts a left join public.journal_lines l on l.account_id = a.id
+          where a.org_id = $1 group by a.code order by a.code`,
+        [org],
+      )
+    ).rows;
+  }
+  it('cancels a posted entry on its own date so every balance is back where it was', async () => {
+    await user(alice);
+    const project = String(
+      (await projectRpc('create', { name: 'Delete job', description: '' })).id,
+    );
+    const before = await balances();
+    const tx = await staffRpc(
+      'save_transaction_draft',
+      draft({ project_id: project, date: '2026-11-15', reference: 'DEL-1' }),
+    );
+    await cmd('post', { id: tx.id, version: 1 });
+    expect(await balances()).not.toEqual(before);
+    expect(await del(tx.id, 'Wrong project')).toMatchObject({ status: 'reversed' });
+    expect(await balances()).toEqual(before);
+    const entries = await db.query<{ date: string; reversal_of: string | null }>(
+      "select to_char(date,'YYYY-MM-DD') date, reversal_of from public.journal_entries where transaction_id=$1 order by reversal_of nulls first",
+      [tx.id],
+    );
+    // Same date for both, so totals for any period or project are unaffected.
+    expect(entries.rows.map((e) => e.date)).toEqual(['2026-11-15', '2026-11-15']);
+    expect(entries.rows[1].reversal_of).not.toBeNull();
+    const row = (
+      await db.query<{ deleted_at: string | null; deleted_reason: string; status: string }>(
+        'select deleted_at, deleted_reason, status from public.transactions where id=$1',
+        [tx.id],
+      )
+    ).rows[0];
+    expect(row).toMatchObject({ deleted_reason: 'Wrong project', status: 'reversed' });
+    expect(row.deleted_at).not.toBeNull();
+    expect(
+      (
+        await db.query(
+          "select 1 from public.audit_events where record_id=$1 and action='transaction.deleted'",
+          [tx.id],
+        )
+      ).rows,
+    ).toHaveLength(1);
+    // The same reference can be used again for the correct entry.
+    const again = await staffRpc(
+      'save_transaction_draft',
+      draft({ date: '2026-11-15', reference: 'DEL-1' }),
+    );
+    await cmd('post', { id: again.id, version: 1 });
+    await expect(del(tx.id)).rejects.toThrow('already deleted');
+  });
+  it('deletes drafts, which can then never be edited or posted', async () => {
+    await user(alice);
+    const before = await balances();
+    const tx = await staffRpc('save_transaction_draft', draft({ date: '2026-11-16' }));
+    await del(tx.id);
+    expect(await balances()).toEqual(before);
+    await expect(cmd('post', { id: tx.id, version: 1 })).rejects.toThrow('deleted');
+    await expect(
+      staffRpc('save_transaction_draft', draft({ id: tx.id, version: 1, date: '2026-11-16' })),
+    ).rejects.toThrow('deleted');
+  });
+  it('refuses closed months, already-cancelled entries, staff, and other businesses', async () => {
+    await user(alice);
+    const posted = await staffRpc('save_transaction_draft', draft({ date: '2026-11-17' }));
+    await cmd('post', { id: posted.id, version: 1 });
+    // A month closed for the accounts must be reopened first; nothing changes meanwhile.
+    await cmd('period', { month: '2026-11-01', closed: true, reason: 'Month end' });
+    await expect(del(posted.id)).rejects.toThrow('closed');
+    expect(
+      (
+        await db.query<{ deleted_at: string | null; status: string }>(
+          'select deleted_at, status from public.transactions where id=$1',
+          [posted.id],
+        )
+      ).rows[0],
+    ).toEqual({ deleted_at: null, status: 'posted' });
+    await cmd('period', { month: '2026-11-01', closed: false, reason: 'Fix a mistake' });
+    // Bob is staff here: he can delete only his own drafts, never posted entries.
+    const aliceDraft = await staffRpc('save_transaction_draft', draft({ date: '2026-11-18' }));
+    await user(bob);
+    await expect(del(posted.id)).rejects.toThrow('Bookkeeper');
+    await expect(del(aliceDraft.id)).rejects.toThrow('own drafts');
+    const bobDraft = await staffRpc('save_transaction_draft', draft({ date: '2026-11-18' }));
+    await del(bobDraft.id);
+    // From his own business he can't reach this one's entries at all.
+    await expect(del(posted.id, '', other)).rejects.toThrow('not found');
+    await user(alice);
+    await cmd('reverse', { id: posted.id, date: '2026-11-17', reason: 'Plain reversal' });
+    await expect(del(posted.id)).rejects.toThrow('already cancelled');
+    await expect(
+      db.query('delete from public.transactions where id=$1', [posted.id]),
+    ).rejects.toThrow();
+  });
+});

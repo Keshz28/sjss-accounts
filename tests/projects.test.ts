@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { fixture } from './fixtures';
 import { totals, makeReport, chartData, csv } from '@/lib/domain/reports';
 import { selectedProject, quotationSummary } from '@/lib/domain/projects';
+import { removeDeleted } from '@/lib/domain/deleted';
 const a = '00000000-0000-4000-8000-000000000010',
   b = '00000000-0000-4000-8000-000000000020';
 function projectsFixture() {
@@ -241,5 +242,72 @@ describe('quoted price and customer balance', () => {
   });
   it('shows an overpayment as a negative balance', () => {
     expect(quotationSummary(quoted('60000'), a).balance).toBe(-40000n);
+  });
+});
+
+describe('deleted entries', () => {
+  it('leave every total exactly as if they had never been entered', () => {
+    const before = projectsFixture();
+    const range = { from: '2026-01-01', to: '2026-12-31', basis: 'cash' as const };
+    const expected = {
+      all: totals(before, range),
+      a: totals(before, { ...range, project: a }),
+      b: totals(before, { ...range, project: b }),
+    };
+    // A mistaken RM 500 income entered under project B, posted, then deleted: the database
+    // reverses it on the same date and marks it deleted.
+    const s = projectsFixture();
+    const income = s.transactions.find((t) => t.id === 'income')!;
+    const entry = s.entries.find((e) => e.transaction_id === 'income')!;
+    s.transactions.push({
+      ...income,
+      id: 'mistake',
+      project_id: b,
+      amount: '50000',
+      status: 'reversed',
+      deleted_at: '2026-12-07T00:00:00Z',
+    });
+    s.entries.push(
+      { ...entry, id: 'm1', transaction_id: 'mistake', project_id: b },
+      { ...entry, id: 'm2', transaction_id: 'mistake', project_id: b, reversal_of: 'm1' },
+    );
+    s.lines.push(
+      { ...s.lines[0], id: 'm1a', entry_id: 'm1', account_id: 'cash', debit: '50000', credit: '0' },
+      {
+        ...s.lines[0],
+        id: 'm1b',
+        entry_id: 'm1',
+        account_id: 'sales',
+        debit: '0',
+        credit: '50000',
+      },
+      { ...s.lines[0], id: 'm2a', entry_id: 'm2', account_id: 'cash', debit: '0', credit: '50000' },
+      {
+        ...s.lines[0],
+        id: 'm2b',
+        entry_id: 'm2',
+        account_id: 'sales',
+        debit: '50000',
+        credit: '0',
+      },
+    );
+    const clean = removeDeleted(s);
+    expect(totals(clean, range)).toEqual(expected.all);
+    expect(totals(clean, { ...range, project: a })).toEqual(expected.a);
+    expect(totals(clean, { ...range, project: b })).toEqual(expected.b);
+    // Gone from lists and the ledger, but kept aside for its own page.
+    expect(clean.transactions.some((t) => t.id === 'mistake')).toBe(false);
+    expect(clean.lines.some((l) => l.entry_id === 'm1' || l.entry_id === 'm2')).toBe(false);
+    expect(clean.deleted?.transactions.map((t) => t.id)).toEqual(['mistake']);
+    expect(clean.deleted?.lines).toHaveLength(4);
+    // Nothing else was touched.
+    expect(clean.transactions).toHaveLength(before.transactions.length);
+    expect(clean.lines).toHaveLength(before.lines.length);
+  });
+  it('removes deleted drafts from lists too', () => {
+    const s = projectsFixture();
+    s.transactions[0] = { ...s.transactions[0], status: 'draft', deleted_at: '2026-12-07' };
+    const clean = removeDeleted(s);
+    expect(clean.transactions.some((t) => t.id === s.transactions[0].id)).toBe(false);
   });
 });

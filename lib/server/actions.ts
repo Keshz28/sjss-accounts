@@ -141,6 +141,29 @@ export async function replaceTransaction(raw: TransactionInput, replaces: string
     return failure(e);
   }
 }
+/**
+ * Deletes an entry. A draft is simply removed from view. A posted entry is first cancelled by
+ * an exact opposite journal on its own date, so no total for any period or project changes
+ * compared with never having entered it; both stay in the audit history. All in one database
+ * transaction: if any check fails (e.g. a closed month), nothing changes.
+ */
+export async function deleteTransaction(id: string, reason = ''): Promise<Result> {
+  try {
+    const { user, membership } = await context();
+    if (!membership) throw new Error('Select a business.');
+    const p = z
+      .object({ id: z.uuid(), reason: z.string().trim().max(400, 'Keep the reason short.') })
+      .parse({ id, reason });
+    const data = await rpc(user.id, 'public.delete_transaction($1, $2::jsonb)', [
+      membership.org_id,
+      JSON.stringify(p),
+    ]);
+    revalidatePath('/', 'layout');
+    return { ok: true, message: 'Entry deleted. All totals have been updated.', data };
+  } catch (e) {
+    return failure(e);
+  }
+}
 export async function saveDraft(raw: TransactionInput): Promise<Result> {
   try {
     const s = await snapshot();

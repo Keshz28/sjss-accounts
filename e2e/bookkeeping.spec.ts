@@ -649,3 +649,69 @@ test('quoted price plus extra-work quotes, less customer payments, gives the bal
   await expect(metric('Balance to collect')).toHaveText('MYR 0.00');
   await expect(page.getByText('Fully paid')).toBeVisible();
 });
+
+test('delete an entry posted under the wrong project and get the totals back', async ({
+  page,
+}, info) => {
+  test.skip(real, 'Uses disposable project data.');
+  page.on('dialog', (dialog) => dialog.accept());
+  const suffix = `${info.project.name}-${Date.now()}`;
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+  const expenses = () =>
+    page
+      .locator('article.metric')
+      .filter({ has: page.getByText('Expenses', { exact: true }) })
+      .locator('strong');
+
+  // A correct expense, then a mistaken one in the same project.
+  for (const [payee, amount] of [
+    [`Right ${suffix}`, '40.00'],
+    [`Wrong ${suffix}`, '75.25'],
+  ]) {
+    await page.goto('/transactions/new');
+    if (payee.startsWith('Right')) {
+      await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('new');
+      await page.getByLabel('New project name', { exact: true }).fill(`Delete job ${suffix}`);
+    } else {
+      await page
+        .getByRole('combobox', { name: 'Project', exact: true })
+        .selectOption({ label: `Delete job ${suffix}` });
+    }
+    await page.getByLabel('Payee / customer', { exact: true }).fill(payee);
+    await page
+      .getByRole('combobox', { name: 'Account 1', exact: true })
+      .selectOption({ label: '5000 · Supplies and purchases (expense)' });
+    await page.getByLabel('Amount 1', { exact: true }).fill(amount);
+    await page.getByRole('button', { name: 'Save & post' }).click();
+    await expect(page.getByText('Original', { exact: true })).toBeVisible();
+  }
+  await page.getByRole('link', { name: `Delete job ${suffix}`, exact: true }).click();
+  await expect(expenses()).toHaveText('MYR 115.25');
+
+  // Delete the mistake straight from the project's list.
+  await page.getByRole('button', { name: `Delete Wrong ${suffix}` }).click();
+  await expect(page.getByRole('link', { name: `Wrong ${suffix}`, exact: true })).toHaveCount(0);
+  await expect(expenses()).toHaveText('MYR 40.00');
+  await expect(page.getByRole('link', { name: `Right ${suffix}`, exact: true })).toBeVisible();
+
+  // It is gone from the transactions list, and its own page says what happened.
+  await page.goto(`/transactions?q=${encodeURIComponent(suffix)}`);
+  await expect(page.getByRole('link', { name: `Right ${suffix}`, exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: `Wrong ${suffix}`, exact: true })).toHaveCount(0);
+
+  // A posted entry can also be deleted from its own page, with a reason.
+  await page.getByRole('link', { name: `Right ${suffix}`, exact: true }).click();
+  await expect(page.getByRole('heading', { name: `Right ${suffix}`, exact: true })).toBeVisible();
+  const url = page.url();
+  await page.getByText('Delete this entry').click();
+  await page.getByLabel('Reason (optional)').fill('Duplicate');
+  await page.getByRole('button', { name: 'Delete entry' }).click();
+  await expect(expenses()).toHaveText('MYR 0.00');
+  await page.goto(url);
+  await expect(page.getByText(/This entry was deleted on .*\(Duplicate\)/)).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit entry' })).toHaveCount(0);
+});

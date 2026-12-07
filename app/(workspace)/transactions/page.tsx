@@ -4,6 +4,7 @@ import { snapshot } from '@/lib/server/data';
 import { money } from '@/lib/domain/money';
 import { matchesProject, projectName } from '@/lib/domain/projects';
 import { ProjectFilter } from '@/components/project-filter';
+import { DeleteEntry } from '@/components/delete-entry';
 export default async function Transactions({
   searchParams,
 }: {
@@ -134,7 +135,7 @@ export default async function Transactions({
                 <th>Receipt</th>
                 <th className="align-right">Amount</th>
                 <th>
-                  <span className="sr-only">Edit</span>
+                  <span className="sr-only">Edit or delete</span>
                 </th>
               </tr>
             </thead>
@@ -177,7 +178,7 @@ export default async function Transactions({
                   <td className="align-right tabular c-amount">
                     {money(t.amount, s.org.currency, s.org.precision)}
                   </td>
-                  <td className="c-meta">
+                  <td className="c-meta row-actions">
                     {(t.status === 'draft' ||
                       (t.status === 'posted' && s.membership.role !== 'staff')) && (
                       <Link
@@ -187,6 +188,16 @@ export default async function Transactions({
                       >
                         Edit
                       </Link>
+                    )}
+                    {((t.status === 'draft' &&
+                      (s.membership.role !== 'staff' || t.created_by === s.membership.user_id)) ||
+                      (t.status === 'posted' && s.membership.role !== 'staff')) && (
+                      <DeleteEntry
+                        id={t.id}
+                        name={t.payee || t.description}
+                        amount={money(t.amount, s.org.currency, s.org.precision)}
+                        posted={t.status === 'posted'}
+                      />
                     )}
                   </td>
                 </tr>

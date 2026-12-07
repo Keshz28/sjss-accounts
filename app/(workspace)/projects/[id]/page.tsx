@@ -5,6 +5,7 @@ import { projectRange } from '@/lib/server/project-range';
 import { totals, ledger } from '@/lib/domain/reports';
 import { sum, money } from '@/lib/domain/money';
 import { CommandForm } from '@/components/command-form';
+import { DeleteEntry } from '@/components/delete-entry';
 import { quotationSummary } from '@/lib/domain/projects';
 import { decimal } from '@/lib/domain/money';
 import { today } from '@/lib/domain/validation';
@@ -330,7 +331,7 @@ export default async function ProjectDetail({
                 <th>Amount</th>
                 <th>Receipt</th>
                 <th>
-                  <span className="sr-only">Edit</span>
+                  <span className="sr-only">Edit or delete</span>
                 </th>
               </tr>
             </thead>
@@ -366,7 +367,7 @@ export default async function ProjectDetail({
                           ))
                         : '—'}
                     </td>
-                    <td className="c-meta">
+                    <td className="c-meta row-actions">
                       {(tx.status === 'draft' || tx.status === 'posted') && (
                         <Link
                           className="text-link"
@@ -375,6 +376,14 @@ export default async function ProjectDetail({
                         >
                           Edit
                         </Link>
+                      )}
+                      {(tx.status === 'draft' || tx.status === 'posted') && (
+                        <DeleteEntry
+                          id={tx.id}
+                          name={tx.payee || tx.description}
+                          amount={fmt(tx.amount)}
+                          posted={tx.status === 'posted'}
+                        />
                       )}
                     </td>
                   </tr>

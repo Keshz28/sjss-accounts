@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { asUser, configured } from './db';
 import { currentUser } from './auth';
 import type { Membership, Snapshot } from '@/lib/domain/types';
+import { removeDeleted } from '@/lib/domain/deleted';
 export const context = cache(async () => {
   if (!configured()) redirect('/setup');
   const user = await currentUser();
@@ -62,5 +63,5 @@ export const snapshot = cache(async (): Promise<Snapshot> => {
     throw new Error('Business access is no longer available.');
   result.projects ??= [];
   result.quotations ??= [];
-  return result;
+  return removeDeleted(result);
 });

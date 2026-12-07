@@ -2088,3 +2088,28 @@ td small {
 .project-card .balance-due {
   font-weight: 600;
 }
+
+/* Edit / Delete links in table rows */
+.row-actions {
+  white-space: nowrap;
+}
+.row-actions > * + * {
+  margin-left: 14px;
+}
+.danger-text,
+.text-button.danger-text {
+  color: #a94f42;
+}
+.delete-entry {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.delete-entry > summary {
+  color: #a94f42;
+}
+.delete-entry[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
