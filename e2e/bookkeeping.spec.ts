@@ -453,11 +453,81 @@ test('sign up, confirm email, reset a forgotten password, and reject the old one
   await expect(page.getByRole('heading', { name: 'Ask the owner to add you' })).toHaveCount(0);
 });
 
+test('attach quotation PDFs to a project and to each extra-work quote', async ({ page }, info) => {
+  test.skip(real, 'Uses disposable project data.');
+  page.on('dialog', (dialog) => dialog.accept());
+  const name = `PDF job ${info.project.name}-${Date.now()}`;
+  const pdf = (filename: string) => ({
+    name: filename,
+    mimeType: 'application/pdf',
+    buffer: Buffer.from(`%PDF-1.4\n% ${filename}\n`),
+  });
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('test-only-password-123');
+  await page.getByRole('button', { name: 'Sign in securely' }).click();
+  await expect(page.getByRole('heading', { name: 'A little clarity for your day.' })).toBeVisible();
+
+  // The PDF can go in with the project and its first quoted price.
+  await page.goto('/projects');
+  await page.getByLabel('Project name', { exact: true }).fill(name);
+  await page.getByLabel('Quoted price (optional)').fill('10000');
+  await page.getByLabel('Quotation PDF (optional)').setInputFiles(pdf('Q-001.pdf'));
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await expect(page.getByText('Quotation file attached.')).toBeVisible();
+  const card = page.locator('article.project-card').filter({ hasText: name });
+  await expect(card.getByRole('link', { name: 'Quotation files (1)' })).toBeVisible();
+  await card.getByRole('link', { name: 'Open project' }).click();
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  const first = page.getByRole('row').filter({ hasText: 'Original quotation' });
+  const link = first.getByRole('link', { name: 'Q-001.pdf' });
+  await expect(link).toBeVisible();
+  const served = await page.request.get((await link.getAttribute('href'))!);
+  expect(served.status()).toBe(200);
+  expect(served.headers()['content-type']).toBe('application/pdf');
+  expect(served.headers()['content-security-policy']).toBe("frame-ancestors 'none'");
+  expect((await served.body()).toString()).toContain('Q-001.pdf');
+
+  // An extra-work quote gets its own PDF, from the add form.
+  await page.getByText('Add quotation for extra work').click();
+  await page.locator('details.add-quote').getByLabel('Quoted amount').fill('2500');
+  await page.getByLabel('What it covers (optional)').fill('Extra tiling');
+  await page
+    .locator('details.add-quote')
+    .getByLabel('Quotation PDF (optional)')
+    .setInputFiles(pdf('Q-002.pdf'));
+  await page.getByRole('button', { name: 'Add quotation' }).click();
+  const extra = page.getByRole('row').filter({ hasText: 'Extra tiling' });
+  await expect(extra.getByRole('link', { name: 'Q-002.pdf' })).toBeVisible();
+
+  // An existing quotation can take another file, and a wrong one can be removed.
+  await first
+    .getByLabel(/Attach a file to Original quotation/)
+    .setInputFiles(pdf('Q-001 revised.pdf'));
+  await expect(first.getByRole('link', { name: 'Q-001 revised.pdf' })).toBeVisible();
+  await first
+    .locator('.quote-file')
+    .filter({ hasText: 'Q-001.pdf' })
+    .getByRole('button', { name: 'Remove' })
+    .click();
+  await expect(first.getByRole('link', { name: 'Q-001.pdf', exact: true })).toHaveCount(0);
+  await expect(first.getByRole('link', { name: 'Q-001 revised.pdf' })).toBeVisible();
+  await page.goto('/projects');
+  await expect(
+    page
+      .locator('article.project-card')
+      .filter({ hasText: name })
+      .getByRole('link', { name: 'Quotation files (2)' }),
+  ).toBeVisible();
+});
+
 test('protected pages and receipts require a session', async ({ page }) => {
   await page.goto('/transactions');
   await expect(page).toHaveURL(/\/login/);
   const receipt = await page.request.get('/api/receipts/00000000-0000-4000-8000-000000000000');
   expect(receipt.status()).toBe(401);
+  const quotation = await page.request.get('/api/quotations/00000000-0000-4000-8000-000000000000');
+  expect(quotation.status()).toBe(401);
 });
 
 test('record a receipt with several items and no payee or description', async ({ page }) => {

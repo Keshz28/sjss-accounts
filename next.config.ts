@@ -17,9 +17,9 @@ const config: NextConfig = {
         ],
       },
       {
-        // Receipt files set their own, stricter policy (see app/api/receipts/[id]/route.ts);
-        // the page policy's object-src 'none' would stop the browser's PDF viewer.
-        source: '/((?!api/receipts/).*)',
+        // Receipt and quotation files set their own, stricter policy (see app/api/receipts/[id]
+        // and app/api/quotations/[id]); object-src 'none' would stop the browser's PDF viewer.
+        source: '/((?!api/receipts/|api/quotations/).*)',
         headers: [
           {
             key: 'Content-Security-Policy',

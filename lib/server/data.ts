@@ -63,5 +63,6 @@ export const snapshot = cache(async (): Promise<Snapshot> => {
     throw new Error('Business access is no longer available.');
   result.projects ??= [];
   result.quotations ??= [];
+  result.quotation_files ??= [];
   return removeDeleted(result);
 });

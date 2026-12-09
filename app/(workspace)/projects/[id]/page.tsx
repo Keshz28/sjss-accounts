@@ -6,6 +6,7 @@ import { totals, ledger } from '@/lib/domain/reports';
 import { sum, money } from '@/lib/domain/money';
 import { CommandForm } from '@/components/command-form';
 import { DeleteEntry } from '@/components/delete-entry';
+import { QuotationFiles } from '@/components/quotation-files';
 import { quotationSummary } from '@/lib/domain/projects';
 import { decimal } from '@/lib/domain/money';
 import { today } from '@/lib/domain/validation';
@@ -133,6 +134,14 @@ export default async function ProjectDetail({
                     <td className="wrap">
                       {q.description || 'Quotation'}
                       {q.reference && <small className="muted"> · {q.reference}</small>}
+                      <QuotationFiles
+                        quotationId={q.id}
+                        label={`${q.description || 'Quotation'} (${q.date})`}
+                        editable={editable}
+                        files={s.quotation_files
+                          .filter((f) => f.quotation_id === q.id)
+                          .map(({ id, filename, size }) => ({ id, filename, size }))}
+                      />
                     </td>
                     <td>{fmt(q.amount)}</td>
                     {editable && (
@@ -182,7 +191,7 @@ export default async function ProjectDetail({
                             action="quotation_delete"
                             label="Remove this quotation"
                             className="danger-form"
-                            confirmText={`Remove the ${fmt(q.amount)} quotation dated ${q.date}? The total quoted will go down by this amount.`}
+                            confirmText={`Remove the ${fmt(q.amount)} quotation dated ${q.date}? The total quoted will go down by this amount${s.quotation_files.some((f) => f.quotation_id === q.id) ? ', and its attached files will be removed too' : ''}.`}
                             fields={[
                               {
                                 name: 'id',
@@ -228,6 +237,7 @@ export default async function ProjectDetail({
             <CommandForm
               action="quotation"
               label="Add quotation"
+              quotationFile="Quotation PDF (optional)"
               fields={[
                 { name: 'project_id', label: 'Project', type: 'hidden', defaultValue: id },
                 {

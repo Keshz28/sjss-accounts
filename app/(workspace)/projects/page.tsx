@@ -29,6 +29,8 @@ export default async function Projects({
       </section>
     );
   }
+  const quotationFileCount = (quotations: { id: string }[]) =>
+    s.quotation_files.filter((f) => quotations.some((q) => q.id === f.quotation_id)).length;
   const fmt = (value: bigint) => money(value, s.org.currency, s.org.precision);
   const projects = s.projects.filter((project) => (q.status ? project.status === q.status : true));
   const cards = [
@@ -127,6 +129,11 @@ export default async function Projects({
                     Open project
                   </Link>
                 )}
+                {quote && quotationFileCount(quote.quotations) > 0 && (
+                  <Link className="text-link" href={`/projects/${project.id}#quotations`}>
+                    Quotation files ({quotationFileCount(quote.quotations)})
+                  </Link>
+                )}
                 <Link className="text-link" href={`/transactions?${params}`}>
                   Transactions
                 </Link>
@@ -146,6 +153,7 @@ export default async function Projects({
         <CommandForm
           action="project"
           label="Create project"
+          quotationFile="Quotation PDF (optional)"
           fields={[
             { name: 'name', label: 'Project name', required: true, maxLength: 160 },
             {

@@ -2113,3 +2113,34 @@ td small {
   flex-direction: column;
   gap: 12px;
 }
+
+/* Quotation documents, under each quotation in the table */
+.quote-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+.quote-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 0.92em;
+}
+.quote-file > a:first-of-type {
+  overflow-wrap: anywhere;
+}
+.quote-attach {
+  display: inline-flex;
+  width: fit-content;
+  font-size: 0.92em;
+  cursor: pointer;
+}
+.quote-attach:focus-within .text-link {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.quote-files .notice {
+  margin: 4px 0 0;
+}

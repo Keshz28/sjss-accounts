@@ -63,6 +63,16 @@ export interface Quotation {
   amount: string;
   created_at: string;
 }
+/** A quotation's document (details only; the file itself is fetched from /api/quotations). */
+export interface QuotationFile {
+  id: string;
+  org_id: string;
+  quotation_id: string;
+  filename: string;
+  mime: string;
+  size: number;
+  created_at: string;
+}
 export type Kind =
   | 'expense'
   | 'income'
@@ -203,6 +213,7 @@ export interface Snapshot {
   staff: Staff[];
   projects: Project[];
   quotations: Quotation[];
+  quotation_files: QuotationFile[];
   transactions: Transaction[];
   splits: Split[];
   payroll: Payroll[];

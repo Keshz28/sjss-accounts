@@ -834,6 +834,145 @@ describe('project quotations', () => {
   });
 });
 
+describe('quotation files', () => {
+  const pdf = new TextEncoder().encode('%PDF-1.4\n% quotation\n');
+  async function file(
+    action: string,
+    payload: unknown,
+    content: Uint8Array | null = null,
+    tenant = org,
+  ) {
+    return (
+      await db.query<{ result: Record<string, unknown> }>(
+        'select public.quotation_file_command($1,$2,$3::jsonb,$4::bytea) result',
+        [tenant, action, JSON.stringify(payload), content],
+      )
+    ).rows[0].result;
+  }
+  async function newQuote(name: string) {
+    const project = String((await projectRpc('create', { name, description: '' })).id);
+    const q = (
+      await db.query<{ result: { id: string } }>(
+        'select public.quotation_command($1,$2,$3::jsonb) result',
+        [org, 'add', JSON.stringify({ project_id: project, date: '2026-11-01', amount: '500000' })],
+      )
+    ).rows[0].result;
+    return { project, quotation: q.id };
+  }
+  it('attaches, lists, serves and removes quotation documents with an audit trail', async () => {
+    await user(alice);
+    const { project, quotation } = await newQuote('Files job');
+    const saved = await file(
+      'add',
+      { quotation_id: quotation, filename: 'Q-001.pdf', mime: 'application/pdf' },
+      pdf,
+    );
+    expect(saved).toMatchObject({
+      quotation_id: quotation,
+      filename: 'Q-001.pdf',
+      size: pdf.length,
+      project_id: project,
+    });
+    expect(saved).not.toHaveProperty('content');
+    const second = await file(
+      'add',
+      { quotation_id: quotation, filename: 'Q-001 revised.pdf', mime: 'application/pdf' },
+      pdf,
+    );
+    // The snapshot lists the files' details but never their contents.
+    const s = (
+      await db.query<{ s: { quotation_files: Record<string, unknown>[] } }>(
+        'select public.business_snapshot($1) s',
+        [org],
+      )
+    ).rows[0].s;
+    const listed = s.quotation_files.filter((f) => f.quotation_id === quotation);
+    expect(listed.map((f) => f.filename)).toEqual(['Q-001.pdf', 'Q-001 revised.pdf']);
+    expect(listed.every((f) => !('content' in f))).toBe(true);
+    const stored = await db.query<{ content: Uint8Array }>(
+      'select content from public.quotation_files where id=$1',
+      [saved.id],
+    );
+    expect(new TextDecoder().decode(stored.rows[0].content)).toBe('%PDF-1.4\n% quotation\n');
+    await file('remove', { id: saved.id });
+    const audit = await db.query<{ action: string }>(
+      "select action from public.audit_events where action like 'quotation_file.%' and record_id = any($1::uuid[])",
+      [[saved.id, second.id]],
+    );
+    expect(audit.rows.map((r) => r.action).sort()).toEqual([
+      'quotation_file.added',
+      'quotation_file.added',
+      'quotation_file.removed',
+    ]);
+    // Removing the quotation takes its remaining files with it.
+    await db.query('select public.quotation_command($1,$2,$3::jsonb)', [
+      org,
+      'delete',
+      JSON.stringify({ id: quotation }),
+    ]);
+    expect(
+      (await db.query('select 1 from public.quotation_files where quotation_id=$1', [quotation]))
+        .rows,
+    ).toHaveLength(0);
+  });
+  it('rejects disguised files, archived projects, other businesses and staff', async () => {
+    await user(alice);
+    const { project, quotation } = await newQuote('File rules job');
+    await expect(
+      file(
+        'add',
+        { quotation_id: quotation, filename: 'x.pdf', mime: 'application/pdf' },
+        new TextEncoder().encode('<html>'),
+      ),
+    ).rejects.toThrow('do not match');
+    await expect(
+      file('add', { quotation_id: quotation, filename: 'x.pdf', mime: 'text/html' }, pdf),
+    ).rejects.toThrow('do not match');
+    await expect(
+      file(
+        'add',
+        { quotation_id: quotation, filename: 'x.pdf', mime: 'application/pdf' },
+        new Uint8Array(3145729).fill(37),
+      ),
+    ).rejects.toThrow('up to 3 MB');
+    const saved = await file(
+      'add',
+      { quotation_id: quotation, filename: 'ok.pdf', mime: 'application/pdf' },
+      pdf,
+    );
+    await user(bob);
+    // Another business cannot see or touch it.
+    await expect(
+      file(
+        'add',
+        { quotation_id: quotation, filename: 'x.pdf', mime: 'application/pdf' },
+        pdf,
+        other,
+      ),
+    ).rejects.toThrow('not found');
+    await expect(file('remove', { id: saved.id }, null, other)).rejects.toThrow('not found');
+    // Bob is staff here: no access to quotation files at all.
+    await expect(
+      file('add', { quotation_id: quotation, filename: 'x.pdf', mime: 'application/pdf' }, pdf),
+    ).rejects.toThrow('Bookkeeper');
+    expect((await db.query('select 1 from public.quotation_files')).rows).toHaveLength(0);
+    await expect(db.query('delete from public.quotation_files')).rejects.toThrow(
+      'permission denied',
+    );
+    await user(alice);
+    await projectRpc('update', {
+      id: project,
+      name: 'File rules job',
+      description: '',
+      status: 'archived',
+    });
+    await expect(
+      file('add', { quotation_id: quotation, filename: 'x.pdf', mime: 'application/pdf' }, pdf),
+    ).rejects.toThrow('Reopen this project');
+    await expect(file('remove', { id: saved.id })).rejects.toThrow('Reopen this project');
+  });
+});
+
 describe('deleting entries', () => {
   async function del(id: unknown, reason = '', tenant = org) {
     return (

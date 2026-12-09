@@ -204,6 +204,7 @@ const schemas = {
   quotation: z.object({ project_id: z.uuid(), ...quotationFields }),
   quotation_update: z.object({ id: z.uuid(), ...quotationFields }),
   quotation_delete: z.object({ id: z.uuid() }),
+  quotation_file_delete: z.object({ id: z.uuid() }),
   project_update: projectSchema.extend({ id: z.uuid(), status: z.enum(['active', 'archived']) }),
   post: z.object({ id: z.uuid(), version: z.number().int().positive() }),
   reverse: z.object({ id: z.uuid(), date: dateSchema, reason: z.string().trim().min(3).max(500) }),
@@ -301,13 +302,12 @@ async function createProject(
       'select public.project_command($1, $2, $3::jsonb) as result',
       [org, 'create', JSON.stringify({ ...project, id: crypto.randomUUID() })],
     );
-    if (quote)
-      await sql('select public.quotation_command($1, $2, $3::jsonb)', [
-        org,
-        'add',
-        JSON.stringify({ ...quote, project_id: result.id }),
-      ]);
-    return result;
+    if (!quote) return result;
+    const [{ added }] = await sql<{ added: { id: string } }>(
+      'select public.quotation_command($1, $2, $3::jsonb) as added',
+      [org, 'add', JSON.stringify({ ...quote, project_id: result.id })],
+    );
+    return { ...result, quotation_id: added.id };
   });
 }
 export async function command(action: keyof typeof schemas, payload: unknown): Promise<Result> {
@@ -327,22 +327,28 @@ export async function command(action: keyof typeof schemas, payload: unknown): P
               action === 'quotation' ? 'add' : action === 'quotation_update' ? 'update' : 'delete',
               JSON.stringify(await quotationPayload(p as Record<string, unknown>)),
             ])
-          : action === 'project_update'
-            ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [
+          : action === 'quotation_file_delete'
+            ? await rpc(user.id, 'public.quotation_file_command($1, $2, $3::jsonb)', [
                 membership.org_id,
-                'update',
+                'remove',
                 JSON.stringify(p),
               ])
-            : action === 'staff'
-              ? await rpc(user.id, 'public.create_staff_member($1, $2::jsonb)', [
+            : action === 'project_update'
+              ? await rpc(user.id, 'public.project_command($1, $2, $3::jsonb)', [
                   membership.org_id,
-                  JSON.stringify({ ...p, id: crypto.randomUUID() }),
-                ])
-              : await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
-                  membership.org_id,
-                  action,
+                  'update',
                   JSON.stringify(p),
-                ]);
+                ])
+              : action === 'staff'
+                ? await rpc(user.id, 'public.create_staff_member($1, $2::jsonb)', [
+                    membership.org_id,
+                    JSON.stringify({ ...p, id: crypto.randomUUID() }),
+                  ])
+                : await rpc(user.id, 'public.accounting_command($1, $2, $3::jsonb)', [
+                    membership.org_id,
+                    action,
+                    JSON.stringify(p),
+                  ]);
     revalidatePath('/', 'layout');
     return {
       ok: true,
@@ -356,31 +362,57 @@ export async function command(action: keyof typeof schemas, payload: unknown): P
     return failure(e);
   }
 }
+/** Reads an uploaded PDF/JPEG/PNG (max 3 MB) and checks its bytes match its type. */
+async function readDocument(form: FormData) {
+  const file = form.get('file');
+  if (!(file instanceof File) || file.size < 1 || file.size > 3 * 1024 * 1024)
+    throw new Error('Choose a PDF, PNG, or JPEG up to 3 MB.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const mime = bytes.slice(0, 5).every((b, i) => b === [37, 80, 68, 70, 45][i])
+    ? 'application/pdf'
+    : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+      ? 'image/jpeg'
+      : bytes.slice(0, 8).every((b, i) => b === [137, 80, 78, 71, 13, 10, 26, 10][i])
+        ? 'image/png'
+        : null;
+  if (!mime || mime !== file.type)
+    throw new Error('The file contents do not match an allowed PDF, JPEG, or PNG.');
+  const filename = file.name.replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(0, 160);
+  return { bytes, mime, filename };
+}
+/** Attaches the quotation document (PDF, or a photo of it) to one quotation. */
+export async function uploadQuotationFile(form: FormData): Promise<Result> {
+  try {
+    const { user, membership } = await context();
+    if (!membership) throw new Error('Select a business.');
+    const quotationId = z.uuid().parse(form.get('quotation_id'));
+    const { bytes, mime, filename } = await readDocument(form);
+    // One database transaction; the database re-checks access, size and file signature.
+    const data = await rpc(user.id, 'public.quotation_file_command($1, $2, $3::jsonb, $4::bytea)', [
+      membership.org_id,
+      'add',
+      JSON.stringify({ quotation_id: quotationId, filename, mime }),
+      Buffer.from(bytes),
+    ]);
+    revalidatePath('/', 'layout');
+    return { ok: true, message: 'Quotation file attached.', data };
+  } catch (e) {
+    return failure(e);
+  }
+}
 export async function uploadReceipt(form: FormData): Promise<Result> {
   try {
     const { user, membership } = await context();
     if (!membership) throw new Error('Select a business.');
     const transactionId = z.uuid().parse(form.get('transaction_id'));
-    const file = form.get('file');
-    if (!(file instanceof File) || file.size < 1 || file.size > 3 * 1024 * 1024)
-      throw new Error('Choose a PDF, PNG, or JPEG up to 3 MB.');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const mime = bytes.slice(0, 5).every((b, i) => b === [37, 80, 68, 70, 45][i])
-      ? 'application/pdf'
-      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-        ? 'image/jpeg'
-        : bytes.slice(0, 8).every((b, i) => b === [137, 80, 78, 71, 13, 10, 26, 10][i])
-          ? 'image/png'
-          : null;
-    if (!mime || mime !== file.type)
-      throw new Error('The file contents do not match an allowed PDF, JPEG, or PNG.');
+    const { bytes, mime, filename } = await readDocument(form);
     // The file and its attachment record are saved in one database transaction: either both
     // are stored or neither is. The database re-checks access, size and file signature.
     const data = await rpc(user.id, 'public.add_attachment($1, $2::jsonb, $3::bytea)', [
       membership.org_id,
       JSON.stringify({
         transaction_id: transactionId,
-        filename: file.name.replace(/[^\p{L}\p{N} ._()-]/gu, '_').slice(0, 160),
+        filename,
         mime,
       }),
       Buffer.from(bytes),

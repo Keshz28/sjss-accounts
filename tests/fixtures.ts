@@ -42,6 +42,7 @@ export function fixture(): Snapshot {
     staff: [],
     projects: [],
     quotations: [],
+    quotation_files: [],
     transactions: [],
     splits: [],
     payroll: [],
